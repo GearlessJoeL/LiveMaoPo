@@ -11,6 +11,7 @@ struct RootView: View {
     @State private var showSettings = false
     @State private var showImportConfirm = false
     @State private var showCompletionSheet = false
+    @State private var showManagedPhotos = false
 
     private let columns = [
         GridItem(.adaptive(minimum: 140, maximum: 180), spacing: 8)
@@ -24,6 +25,9 @@ struct RootView: View {
         }
         .frame(minWidth: 900, minHeight: 600)
         .sheet(isPresented: $showSettings) { SettingsView() }
+        .sheet(isPresented: $showManagedPhotos) {
+            ManagedPhotosSheet(photoListVM: photoListVM)
+        }
         .sheet(isPresented: $showCompletionSheet) {
             ImportCompleteView(importVM: importVM) {
                 markImportedAndClose()
@@ -72,12 +76,18 @@ struct RootView: View {
             }
 
             if !photoListVM.photos.isEmpty, !photoListVM.isScanning {
-                Text("共 \(photoListVM.photos.count) 张").font(.callout).foregroundStyle(.secondary)
-                if photoListVM.alreadyImportedCount > 0 {
-                    Text("(已导入 \(photoListVM.alreadyImportedCount))").font(.caption).foregroundStyle(.gray)
-                }
-                if photoListVM.excludedCount > 0 {
-                    Text("(已排除 \(photoListVM.excludedCount))").font(.caption).foregroundStyle(.red.opacity(0.7))
+                Text("共 \(photoListVM.pendingPhotos.count) 张待导入").font(.callout).foregroundStyle(.secondary)
+                if photoListVM.managedPhotos.count > 0 {
+                    Button {
+                        showManagedPhotos = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "tray.full")
+                            Text("已管理 \(photoListVM.managedPhotos.count) 张")
+                        }
+                        .font(.caption)
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
                 }
                 if photoListVM.livePhotoCount > 0 {
                     Text("实况 \(photoListVM.livePhotoCount)").font(.caption).foregroundStyle(.yellow)
@@ -107,8 +117,11 @@ struct RootView: View {
 
     @ViewBuilder
     private var contentArea: some View {
-        if !photoListVM.photos.isEmpty {
+        if !photoListVM.pendingPhotos.isEmpty {
             photoBrowserWithToolbar
+        } else if !photoListVM.photos.isEmpty {
+            // 有照片但全部都是已管理状态（已导入/已排除）
+            allManagedPlaceholder
         } else if photoListVM.isScanning {
             scanningPlaceholder
         } else {
@@ -166,20 +179,16 @@ struct RootView: View {
 
             Divider()
 
-            // 照片网格
+            // 照片网格（仅显示待导入的照片）
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(Array(photoListVM.photos.enumerated()), id: \.element.id) { index, photo in
+                    ForEach(photoListVM.pendingPhotos) { photo in
                         PhotoThumbnail(
                             photo: photo,
                             isSelected: photo.isSelected,
-                            onTap: {
-                                if !photo.isExcluded && !photo.isAlreadyImported {
-                                    photoListVM.photos[index].isSelected.toggle()
-                                }
-                            },
-                            onExclude: { photoListVM.excludePhoto(at: index) },
-                            onRestore: { photoListVM.restorePhoto(at: index) }
+                            onTap: { photoListVM.toggleSelection(for: photo.phonePath) },
+                            onExclude: { photoListVM.excludePhoto(phonePath: photo.phonePath) },
+                            onRestore: {}  // pendingPhotos 中没有需要恢复的，此回调不使用
                         )
                     }
                 }
@@ -210,6 +219,29 @@ struct RootView: View {
                 Text("请连接 OPPO 手机并开启 USB 调试").font(.title3).foregroundStyle(.secondary)
                 usageGuide
             }
+            Spacer()
+        }
+    }
+
+    private var allManagedPlaceholder: some View {
+        VStack(spacing: 20) {
+            Spacer()
+            Image(systemName: "tray.full").font(.system(size: 48)).foregroundStyle(.tertiary)
+            Text("所有照片已管理").font(.title3).foregroundStyle(.secondary)
+            Text("已导入 \(photoListVM.alreadyImportedCount) 张，已排除 \(photoListVM.excludedCount) 张")
+                .font(.callout).foregroundStyle(.tertiary)
+            Button {
+                showManagedPhotos = true
+            } label: {
+                Label("查看已管理照片", systemImage: "tray.full")
+            }
+            .buttonStyle(.bordered)
+            Button {
+                Task { await startScan() }
+            } label: {
+                Label("重新扫描", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(.bordered)
             Spacer()
         }
     }
@@ -253,10 +285,7 @@ struct RootView: View {
 
     private func markImportedAndClose() {
         for path in importVM.successfullyImportedPaths {
-            if let idx = photoListVM.photos.firstIndex(where: { $0.phonePath == path }) {
-                photoListVM.photos[idx].isAlreadyImported = true
-                photoListVM.photos[idx].isSelected = false
-            }
+            photoListVM.markAsImported(phonePath: path)
         }
         showCompletionSheet = false
     }

@@ -11,7 +11,7 @@ let package = Package(
             name: "OPPO-LivePhoto-Importer",
             path: "Sources",
             resources: [
-                .copy("../../Resources/adb")
+                .copy("../Resources/adb")
             ]
         )
     ]

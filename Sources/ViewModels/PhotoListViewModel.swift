@@ -4,6 +4,7 @@ import Photos
 
 // MARK: - 照片列表 ViewModel
 
+@MainActor
 @Observable
 final class PhotoListViewModel {
     var photos: [PhotoItem] = []
@@ -22,20 +23,34 @@ final class PhotoListViewModel {
         .appendingPathComponent("com.livephoto.oppo-importer")
         .appendingPathComponent("filecache")
 
-    /// 已导入照片数量
-    var alreadyImportedCount: Int {
-        photos.filter(\.isAlreadyImported).count
+    /// 待导入照片（未导入 + 未排除）— 主列表显示
+    var pendingPhotos: [PhotoItem] {
+        photos.filter { !$0.isAlreadyImported && !$0.isExcluded }
     }
 
-    /// 新增照片数量（未导入 + 未排除）
-    var newPhotoCount: Int {
-        photos.filter { !$0.isAlreadyImported && !$0.isExcluded }.count
+    /// 已管理照片（已导入 或 已排除）— 管理面板显示
+    var managedPhotos: [PhotoItem] {
+        photos.filter { $0.isAlreadyImported || $0.isExcluded }
     }
+
+    /// 仅已导入
+    var importedPhotos: [PhotoItem] {
+        photos.filter(\.isAlreadyImported)
+    }
+
+    /// 仅已排除
+    var excludedPhotosList: [PhotoItem] {
+        photos.filter(\.isExcluded)
+    }
+
+    /// 已导入照片数量
+    var alreadyImportedCount: Int { importedPhotos.count }
+
+    /// 待导入照片数量（未导入 + 未排除）
+    var newPhotoCount: Int { pendingPhotos.count }
 
     /// 已排除数量
-    var excludedCount: Int {
-        photos.filter(\.isExcluded).count
-    }
+    var excludedCount: Int { excludedPhotosList.count }
 
     private let discoveryService = PhotoDiscoveryService()
     private let importService = PhotosLibraryImportService()
@@ -113,7 +128,6 @@ final class PhotoListViewModel {
 
             // 4. 标记已导入、已排除的照片
             var markedItems = items
-            let excludedCount = excludedPaths.count
             for i in markedItems.indices {
                 // 已排除
                 if excludedPaths.contains(markedItems[i].phonePath) {
@@ -242,6 +256,62 @@ final class PhotoListViewModel {
         let selectedIndices = photos.indices.filter { photos[$0].isSelected }
         for i in selectedIndices {
             excludePhoto(at: i)
+        }
+    }
+
+    // MARK: - 通过 phonePath 操作（供过滤后的视图使用）
+
+    /// 通过 phonePath 查找索引
+    private func indexFor(phonePath: String) -> Int? {
+        photos.firstIndex(where: { $0.phonePath == phonePath })
+    }
+
+    /// 切换选中状态
+    func toggleSelection(for phonePath: String) {
+        guard let idx = indexFor(phonePath: phonePath),
+              !photos[idx].isExcluded,
+              !photos[idx].isAlreadyImported else { return }
+        photos[idx].isSelected.toggle()
+    }
+
+    /// 排除照片
+    func excludePhoto(phonePath: String) {
+        guard let idx = indexFor(phonePath: phonePath) else { return }
+        excludePhoto(at: idx)
+    }
+
+    /// 恢复已排除照片
+    func restorePhoto(phonePath: String) {
+        guard let idx = indexFor(phonePath: phonePath) else { return }
+        restorePhoto(at: idx)
+    }
+
+    /// 将已导入的照片标记为未导入（重新变为可导入状态）
+    func markAsNotImported(phonePath: String) {
+        guard let idx = indexFor(phonePath: phonePath) else { return }
+        photos[idx].isAlreadyImported = false
+        photos[idx].isSelected = true
+    }
+
+    /// 标记照片为已导入（导入完成后调用）
+    func markAsImported(phonePath: String) {
+        guard let idx = indexFor(phonePath: phonePath) else { return }
+        photos[idx].isAlreadyImported = true
+        photos[idx].isSelected = false
+    }
+
+    /// 从管理面板恢复所有已排除照片
+    func restoreAllExcluded() {
+        for i in photos.indices where photos[i].isExcluded {
+            restorePhoto(at: i)
+        }
+    }
+
+    /// 从管理面板将所有已导入照片标记为可导入
+    func markAllImportedAsPending() {
+        for i in photos.indices where photos[i].isAlreadyImported {
+            photos[i].isAlreadyImported = false
+            photos[i].isSelected = true
         }
     }
 }
