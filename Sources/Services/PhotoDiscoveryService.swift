@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import ImageIO
 
 // MARK: - 照片发现服务
 
@@ -97,31 +98,30 @@ final class PhotoDiscoveryService {
         return ThumbnailResult(pngData: png, cachedFileURL: localURL, isLivePhoto: isLive)
     }
 
-    /// 从完整 JPEG/HEIC 文件生成 300px 缩略图 PNG
+    /// 从完整 JPEG/HEIC/PNG 文件生成缩略图 JPEG（ImageIO，线程安全）
     private static func makeThumbnailPNG(from fileURL: URL, maxPixel: CGFloat) -> Data? {
-        guard let image = NSImage(contentsOf: fileURL),
-              image.size.width > 0, image.size.height > 0 else {
+        guard let src = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
+
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ]
+
+        guard let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else {
             return nil
         }
 
-        let w = image.size.width
-        let h = image.size.height
-        let scale = min(maxPixel / w, maxPixel / h)
-        let tw = w * scale
-        let th = h * scale
+        let output = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            output as CFMutableData, "public.jpeg" as CFString, 1, nil
+        ) else { return nil }
 
-        let thumb = NSImage(size: NSSize(width: tw, height: th))
-        thumb.lockFocus()
-        image.draw(in: NSRect(x: 0, y: 0, width: tw, height: th),
-                   from: .zero, operation: .copy, fraction: 1.0)
-        thumb.unlockFocus()
+        let quality: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.6]
+        CGImageDestinationAddImage(dest, thumb, quality as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
 
-        guard let tiff = thumb.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.6]) else {
-            return nil
-        }
-        return jpeg
+        return output as Data
     }
 
     // MARK: - 单目录扫描
