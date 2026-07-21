@@ -199,4 +199,35 @@ final class PhotoDiscoveryService {
         }
         return photos
     }
+
+    // MARK: - MD5 批量计算
+
+    /// 批量计算手机端文件的 MD5（通过 `adb shell md5sum`）
+    /// - Returns: [phonePath: md5HexString]
+    func computePhoneMD5s(filePaths: [String], adbPath: String, serial: String) async -> [String: String] {
+        guard !filePaths.isEmpty else { return [:] }
+
+        // Android toybox md5sum 格式: "<md5hex>  <path>"
+        // 批量执行比逐个调用快很多
+        let pathsArg = filePaths.map { "\"\($0)\"" }.joined(separator: " ")
+        let cmd = "for f in \(pathsArg); do md5sum \"$f\" 2>/dev/null; done"
+
+        guard let output = try? adbService.shell(
+            command: cmd, adbPath: adbPath, serial: serial, timeout: 120
+        ) else { return [:] }
+
+        var result: [String: String] = [:]
+        for line in output.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            // md5sum 输出: "d41d8cd98f00b204e9800998ecf8427e  /path/to/file"
+            let parts = trimmed.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
+            guard parts.count >= 2 else { continue }
+            let md5 = parts[0]
+            let path = parts[1]
+            guard md5.count == 32 else { continue }
+            result[path] = md5
+        }
+        return result
+    }
 }

@@ -111,10 +111,10 @@ final class PhotoListViewModel {
                 return
             }
 
-            // 2. 加载已导入和已排除的集合
+            // 2. 加载已排除的集合
             let excludedPaths = ExcludedPhotoStore.all()
 
-            // 3. 对比相册去重
+            // 3. 对比相册去重（多维度：文件名 + 大小 + 日期）
             await MainActor.run {
                 self.scanStatusText = "正在对比相册..."
                 self.scanProgress = (found: items.count, total: items.count)
@@ -124,32 +124,85 @@ final class PhotoListViewModel {
                 byAdding: .day, value: -(days + 1), to: Date()
             ) ?? Date().addingTimeInterval(-Double(days + 1) * 86400)
 
-            let existingKeys = await importService.fetchExistingPhotos(sinceDate: sinceDate)
+            let existingPhotos = await importService.fetchExistingPhotos(sinceDate: sinceDate)
 
-            // 4. 标记已导入、已排除的照片
+            // 建立文件名 → ExistingPhotoInfo 的快速查找表
+            var photoInfoByName: [String: ExistingPhotoInfo] = [:]
+            for info in existingPhotos {
+                photoInfoByName[info.fileName.lowercased()] = info
+            }
+
+            // 4. 多因素投票标记
             var markedItems = items
+            var md5Candidates: [(info: ExistingPhotoInfo, phonePath: String)] = []
+
             for i in markedItems.indices {
-                // 已排除
                 if excludedPaths.contains(markedItems[i].phonePath) {
                     markedItems[i].isExcluded = true
                     markedItems[i].isSelected = false
                     continue
                 }
-                let key = ExistingPhotoKey(
-                    fileName: markedItems[i].fileName,
-                    fileSize: markedItems[i].fileSize
+
+                guard let existingInfo = photoInfoByName[markedItems[i].fileName.lowercased()] else {
+                    continue  // 相册中无同名文件，不匹配
+                }
+
+                let (_, confidence) = existingInfo.match(
+                    phoneFileName: markedItems[i].fileName,
+                    phoneFileSize: markedItems[i].fileSize,
+                    phoneDate: markedItems[i].modificationDate
                 )
-                if existingKeys.contains(key) {
+
+                switch confidence {
+                case 3:
+                    // 高置信：直接确认重复
                     markedItems[i].isAlreadyImported = true
                     markedItems[i].isSelected = false
+                case 2:
+                    // 中置信：加入 MD5 二次校验队列
+                    md5Candidates.append((info: existingInfo, phonePath: markedItems[i].phonePath))
+                default:
+                    break  // ≤1 票，不匹配
                 }
             }
+
+            // 5. MD5 二次校验（仅对中置信候选）
+            if !md5Candidates.isEmpty {
+                await MainActor.run {
+                    self.scanStatusText = "正在校验重复 (\(md5Candidates.count) 张)..."
+                }
+
+                let candidatePaths = md5Candidates.map { $0.phonePath }
+                let phoneMD5s = await discoveryService.computePhoneMD5s(
+                    filePaths: candidatePaths, adbPath: adbPath, serial: serial
+                )
+
+                let md5TempDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("com.livephoto.oppo-importer")
+                    .appendingPathComponent("md5verify-\(UUID().uuidString.prefix(8))")
+                try? FileManager.default.createDirectory(at: md5TempDir, withIntermediateDirectories: true)
+
+                let md5Confirmed = await importService.verifyDuplicatesViaMD5(
+                    phoneMD5s: phoneMD5s,
+                    candidates: md5Candidates,
+                    tempDir: md5TempDir
+                )
+
+                for i in markedItems.indices {
+                    if md5Confirmed.contains(markedItems[i].phonePath) {
+                        markedItems[i].isAlreadyImported = true
+                        markedItems[i].isSelected = false
+                    }
+                }
+            }
+
+            let importedCount = markedItems.filter(\.isAlreadyImported).count
 
             await MainActor.run {
                 self.photos = markedItems
                 self.isScanning = false
                 self.scanProgress = (found: markedItems.count, total: markedItems.count)
-                self.scanStatusText = "共 \(markedItems.count) 张 (新增 \(self.newPhotoCount) 张)"
+                self.scanStatusText = "共 \(markedItems.count) 张 (新增 \(self.newPhotoCount) 张, 已导入 \(importedCount) 张)"
             }
 
             // 4. 下载完整文件并生成缩略图（文件缓存复用给导入阶段）

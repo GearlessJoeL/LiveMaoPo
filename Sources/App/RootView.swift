@@ -40,7 +40,7 @@ struct RootView: View {
             let live = photoListVM.photos.filter { $0.isSelected && $0.isLivePhoto }.count
             Text("将导入 \(photoListVM.selectedCount) 张照片到照片图库\n含 \(live) 张实况照片\n已导入和已排除的将被跳过")
         }
-        .task { await deviceVM.refreshDevices() }
+        .task { deviceVM.startPolling() }
     }
 
     // MARK: - 顶部控制栏

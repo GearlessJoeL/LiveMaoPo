@@ -1,5 +1,6 @@
 import Foundation
 import Photos
+import CryptoKit
 
 // MARK: - Photos.app 导入服务
 // 普通照片用 AppleScript（最可靠），Live Photo 必须用 PhotoKit（唯一支持 pairedVideo 的方式）
@@ -78,10 +79,10 @@ final class PhotosLibraryImportService {
         }
     }
 
-    // MARK: - 去重查询（AppleScript）
+    // MARK: - 去重查询（AppleScript → 文件名 + 大小 + 日期 + ID）
 
-    func fetchExistingPhotos(sinceDate: Date) async -> Set<ExistingPhotoKey> {
-        var keys = Set<ExistingPhotoKey>()
+    func fetchExistingPhotos(sinceDate: Date) async -> [ExistingPhotoInfo] {
+        var photos: [ExistingPhotoInfo] = []
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd"
 
@@ -92,7 +93,15 @@ final class PhotosLibraryImportService {
                 set recent to every media item whose date >= date "\(df.string(from: sinceDate))"
                 repeat with p in recent
                     try
-                        set result to result & (filename of p) & linefeed
+                        set fname to filename of p
+                        set fsize to (size of p) as text
+                        set pid to id of p as text
+                        set d to date of p
+                        set dateStr to (year of d as text) & "-" & ¬
+                            (month of d as integer as text) & "-" & ¬
+                            (day of d as text) & " " & ¬
+                            (time string of d)
+                        set result to result & fname & "|" & fsize & "|" & dateStr & "|" & pid & linefeed
                     end try
                 end repeat
             end try
@@ -111,14 +120,109 @@ final class PhotosLibraryImportService {
             try task.run()
             task.waitUntilExit()
             let data = try outPipe.fileHandleForReading.readToEnd() ?? Data()
+            let dateParser = DateFormatter()
+            dateParser.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            dateParser.locale = Locale(identifier: "en_US_POSIX")
+
             for line in String(data: data, encoding: .utf8)?.components(separatedBy: .newlines) ?? [] {
-                let name = line.trimmingCharacters(in: .whitespaces)
-                if !name.isEmpty { keys.insert(ExistingPhotoKey(fileName: name, fileSize: 0)) }
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.isEmpty else { continue }
+                let parts = trimmed.components(separatedBy: "|")
+                guard parts.count >= 4 else { continue }
+                let fileName = parts[0]
+                let fileSize = Int64(parts[1]) ?? 0
+                let date = dateParser.date(from: parts[2])
+                let photosID = parts[3]
+                photos.append(ExistingPhotoInfo(
+                    fileName: fileName,
+                    fileSize: fileSize,
+                    modificationDate: date,
+                    photosAppID: photosID
+                ))
             }
         } catch {
-            print("⚠️ 去重查询失败")
+            print("⚠️ 去重查询失败: \(error.localizedDescription)")
         }
-        return keys
+        return photos
+    }
+
+    // MARK: - MD5 二次校验
+
+    /// 从 Photos.app 导出指定照片到临时目录，计算其 MD5
+    func exportAndComputeMD5(photosAppID: String, fileName: String, tempDir: URL) async -> String? {
+        let exportPath = tempDir.appendingPathComponent("md5_\(fileName)").path
+            .replacingOccurrences(of: "\"", with: "\\\"")
+
+        let script = """
+        tell application "Photos"
+            try
+                set targetItem to media item id "\(photosAppID)"
+                export {targetItem} to POSIX file "\(exportPath)"
+            end try
+        end tell
+        """
+
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        task.arguments = ["-e", script]
+        task.standardOutput = Pipe()
+        let errPipe = Pipe()
+        task.standardError = errPipe
+
+        do {
+            try task.run()
+            task.waitUntilExit()
+
+            guard task.terminationStatus == 0,
+                  FileManager.default.fileExists(atPath: exportPath) else {
+                return nil
+            }
+
+            let data = try Data(contentsOf: URL(fileURLWithPath: exportPath))
+            let md5 = Insecure.MD5.hash(data: data).map { String(format: "%02x", $0) }.joined()
+
+            // 清理临时文件
+            try? FileManager.default.removeItem(atPath: exportPath)
+
+            return md5
+        } catch {
+            return nil
+        }
+    }
+
+    /// 批量 MD5 验证：对候选重复照片做手机端 MD5 ↔ Photos.app 端 MD5 比对
+    func verifyDuplicatesViaMD5(
+        phoneMD5s: [String: String],
+        candidates: [(info: ExistingPhotoInfo, phonePath: String)],
+        tempDir: URL
+    ) async -> Set<String> {
+        var confirmed: Set<String> = []
+
+        for (info, phonePath) in candidates {
+            guard let phoneMD5 = phoneMD5s[phonePath],
+                  let photosID = info.photosAppID else { continue }
+
+            // 检查是否已被取消
+            if Task.isCancelled { break }
+
+            guard let photosMD5 = await exportAndComputeMD5(
+                photosAppID: photosID,
+                fileName: info.fileName,
+                tempDir: tempDir
+            ) else { continue }
+
+            if phoneMD5 == photosMD5 {
+                print("🔐 [MD5] 确认重复: \(info.fileName) \(phoneMD5)")
+                confirmed.insert(phonePath)
+            } else {
+                print("🔐 [MD5] 排除误报: \(info.fileName) 手机=\(phoneMD5) 相册=\(photosMD5)")
+            }
+        }
+
+        // 清理临时目录
+        try? FileManager.default.removeItem(at: tempDir)
+
+        return confirmed
     }
 
     var supportsLivePhotoImport: Bool { true }
@@ -126,9 +230,36 @@ final class PhotosLibraryImportService {
 
 // MARK: - 模型
 
-struct ExistingPhotoKey: Hashable {
+/// Photos.app 中已有的照片信息（用于多维度去重比对）
+struct ExistingPhotoInfo: Hashable {
     let fileName: String
-    let fileSize: Int64
+    let fileSize: Int64           // 0 表示未知
+    let modificationDate: Date?   // nil 表示未知
+    let photosAppID: String?      // Photos.app 内部 id，MD5 校验时定位照片
+
+    /// 仅按文件名做集合去重（Photos.app 中同一文件名只出现一次）
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(fileName.lowercased())
+    }
+
+    static func == (lhs: ExistingPhotoInfo, rhs: ExistingPhotoInfo) -> Bool {
+        lhs.fileName.lowercased() == rhs.fileName.lowercased()
+    }
+
+    /// 多维度匹配：三因素投票法
+    /// - Returns: (isMatch, confidence) — confidence 为匹配票数(0-3)
+    func match(phoneFileName: String, phoneFileSize: Int64, phoneDate: Date) -> (isMatch: Bool, confidence: Int) {
+        let nameMatch = fileName.lowercased() == phoneFileName.lowercased()
+        let sizeMatch = fileSize > 0 && phoneFileSize > 0
+            && Double(abs(fileSize - phoneFileSize)) / Double(max(fileSize, phoneFileSize)) < 0.01
+        let dateMatch: Bool = {
+            guard let d = modificationDate else { return false }
+            return abs(d.timeIntervalSince(phoneDate)) < 5
+        }()
+
+        let votes = [nameMatch, sizeMatch, dateMatch].filter { $0 }.count
+        return (isMatch: votes >= 2, confidence: votes)
+    }
 }
 
 enum ImportError: LocalizedError {

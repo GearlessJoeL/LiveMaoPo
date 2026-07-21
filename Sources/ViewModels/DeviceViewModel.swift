@@ -12,6 +12,7 @@ final class DeviceViewModel {
     var errorMessage: String?
 
     private let adbService = ADBService.shared
+    private var pollingTask: Task<Void, Never>?
 
     enum ADBStatus {
         case locating
@@ -81,5 +82,25 @@ final class DeviceViewModel {
         case .error:
             return errorMessage ?? "连接错误"
         }
+    }
+
+    // MARK: - 自动轮询
+
+    /// 开始自动轮询设备状态
+    func startPolling() {
+        pollingTask?.cancel()
+        pollingTask = Task {
+            while !Task.isCancelled {
+                await refreshDevices()
+                let interval: UInt64 = hasAnyDevice ? 10_000_000_000 : 1_000_000_000
+                try? await Task.sleep(nanoseconds: interval)
+            }
+        }
+    }
+
+    /// 停止轮询
+    func stopPolling() {
+        pollingTask?.cancel()
+        pollingTask = nil
     }
 }
