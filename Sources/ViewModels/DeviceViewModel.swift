@@ -32,10 +32,11 @@ final class DeviceViewModel {
         devices.contains { $0.status == .connected }
     }
 
-    /// 刷新设备列表
-    func refreshDevices() async {
-        adbStatus = .locating
-        errorMessage = nil
+    /// 刷新设备列表。后台轮询时不切换为 locating，避免已连接状态周期性闪烁。
+    func refreshDevices(showActivity: Bool = true) async {
+        if showActivity {
+            adbStatus = .locating
+        }
 
         do {
             let requestedPath = customADBPath
@@ -51,6 +52,7 @@ final class DeviceViewModel {
                 errorMessage = "未检测到已连接的设备"
                 adbStatus = .error
             } else {
+                errorMessage = nil
                 // 自动选择第一个 OPPO 或已连接设备
                 selectedDevice = devices.first { $0.isOPPO && $0.status == .connected }
                     ?? devices.first { $0.status == .connected }
@@ -93,7 +95,9 @@ final class DeviceViewModel {
         pollingTask?.cancel()
         pollingTask = Task {
             while !Task.isCancelled {
-                await refreshDevices()
+                // Silent polling keeps the current badge stable while the ADB query
+                // runs. Only the resulting connected/disconnected state is visible.
+                await refreshDevices(showActivity: false)
                 let interval: UInt64 = hasAnyDevice ? 10_000_000_000 : 1_000_000_000
                 try? await Task.sleep(nanoseconds: interval)
             }
