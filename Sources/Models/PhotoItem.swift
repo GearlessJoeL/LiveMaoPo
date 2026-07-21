@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(SafetyCore)
+import SafetyCore
+#endif
 
 /// 照片元数据模型
 struct PhotoItem: Identifiable, Hashable, Sendable {
@@ -18,6 +21,13 @@ struct PhotoItem: Identifiable, Hashable, Sendable {
 
     /// 修改日期
     let modificationDate: Date
+
+    /// 文件的媒体类型。视频不走图片 EXIF/Live Photo 检测流程。
+    var mediaKind: MediaFileKind = .image
+
+    /// Android MediaStore 提供的小尺寸视频首帧引用。
+    var videoThumbnailURI: String?
+    var videoThumbnailPath: String?
 
     /// 是否为 OPPO 实况照片（检测后设置）
     var isLivePhoto: Bool = false

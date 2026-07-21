@@ -57,6 +57,31 @@ final class PhotosLibraryImportService: @unchecked Sendable {
         }
     }
 
+    // MARK: - 独立视频导入
+
+    func importVideo(fileURL: URL) async throws {
+        guard FileManager.default.isReadableFile(atPath: fileURL.path) else {
+            throw ImportError.importFailed("视频文件不可读")
+        }
+
+        print("📥 [PhotoKit Video] \(fileURL.lastPathComponent)")
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCreationRequest.forAsset()
+                request.addResource(with: .video, fileURL: fileURL, options: nil)
+            } completionHandler: { success, error in
+                if success {
+                    print("✅ [PhotoKit Video] 成功: \(fileURL.lastPathComponent)")
+                    cont.resume()
+                } else {
+                    cont.resume(throwing: ImportError.importFailed(
+                        error?.localizedDescription ?? "未知错误"
+                    ))
+                }
+            }
+        }
+    }
+
     // MARK: - Live Photo 导入（PhotoKit，必须用 .pairedVideo）
 
     func importLivePhoto(stillImageURL: URL, videoURL: URL) async throws {

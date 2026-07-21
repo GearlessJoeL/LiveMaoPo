@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 已管理照片面板 — 显示已导入和已排除的照片，支持恢复为可导入状态
+/// 已管理媒体面板 — 显示已导入和已排除的项目，支持恢复为可导入状态
 struct ManagedPhotosSheet: View {
     @Bindable var photoListVM: PhotoListViewModel
     @Environment(\.dismiss) private var dismiss
@@ -20,7 +20,7 @@ struct ManagedPhotosSheet: View {
         VStack(spacing: 0) {
             // 顶栏
             HStack {
-                Text("已管理照片")
+                Text("已管理媒体")
                     .font(.title2).fontWeight(.bold)
                 Spacer()
 
@@ -51,7 +51,7 @@ struct ManagedPhotosSheet: View {
                     managedToolbar
                     Divider()
 
-                    // 照片网格
+                    // 媒体网格
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: 8) {
                             ForEach(currentPhotos) { photo in
@@ -114,7 +114,7 @@ struct ManagedPhotosSheet: View {
 
     private var managedToolbar: some View {
         HStack(spacing: 12) {
-            Text("共 \(currentPhotos.count) 张")
+            Text("共 \(currentPhotos.count) 项")
                 .font(.callout).foregroundStyle(.secondary)
 
             Spacer()
@@ -141,12 +141,12 @@ struct ManagedPhotosSheet: View {
                 .font(.system(size: 48))
                 .foregroundStyle(.tertiary)
             Text(selectedTab == .excluded
-                 ? "没有已排除的照片"
-                 : "没有已导入的照片")
+                 ? "没有已排除的媒体"
+                 : "没有已导入的媒体")
                 .font(.title3).foregroundStyle(.secondary)
             Text(selectedTab == .excluded
-                 ? "在主列表中右键照片可选择「永不导入」"
-                 : "导入照片后会自动出现在这里")
+                 ? "在主列表中右键媒体可选择「永不导入」"
+                 : "导入媒体后会自动出现在这里")
                 .font(.caption).foregroundStyle(.tertiary)
             Spacer()
         }
@@ -171,7 +171,7 @@ struct ManagedPhotoThumbnail: View {
                 } else {
                     Rectangle().fill(Color.gray.opacity(0.15))
                         .overlay {
-                            Image(systemName: "photo")
+                            Image(systemName: photo.mediaKind.isVideo ? "video.fill" : "photo")
                                 .font(.title2).foregroundStyle(.secondary)
                         }
                 }
@@ -196,6 +196,7 @@ struct ManagedPhotoThumbnail: View {
                     } else {
                         AlreadyImportedBadge()
                     }
+                    if photo.mediaKind.isVideo { VideoBadge() }
                     if photo.isLivePhoto { LivePhotoBadge() }
                     Button {
                         onRestore()

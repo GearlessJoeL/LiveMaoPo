@@ -33,7 +33,7 @@ struct PhotoThumbnail: View {
                 } else {
                     Rectangle().fill(Color.gray.opacity(0.15))
                         .overlay {
-                            Image(systemName: "photo")
+                            Image(systemName: photo.mediaKind.isVideo ? "video.fill" : "photo")
                                 .font(.title2).foregroundStyle(.secondary)
                         }
                 }
@@ -66,6 +66,7 @@ struct PhotoThumbnail: View {
                     if photo.staticDuplicateInPhotosID != nil {
                         UpgradeBadge()
                     }
+                    if photo.mediaKind.isVideo { VideoBadge() }
                     if photo.isLivePhoto { LivePhotoBadge() }
                     if !photo.isExcluded {
                         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -110,7 +111,10 @@ struct PhotoThumbnail: View {
             Button {
                 onExclude()
             } label: {
-                Label("永不导入此照片", systemImage: "eye.slash")
+                Label(
+                    photo.mediaKind.isVideo ? "永不导入此视频" : "永不导入此照片",
+                    systemImage: "eye.slash"
+                )
             }
         }
 
@@ -137,6 +141,18 @@ struct LivePhotoBadge: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 3).padding(.vertical, 1)
         .background(.yellow, in: RoundedRectangle(cornerRadius: 3))
+    }
+}
+
+struct VideoBadge: View {
+    var body: some View {
+        HStack(spacing: 2) {
+            Image(systemName: "video.fill").font(.caption2)
+            Text("视频").font(.system(size: 7, weight: .bold))
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 3).padding(.vertical, 1)
+        .background(.blue, in: RoundedRectangle(cornerRadius: 3))
     }
 }
 

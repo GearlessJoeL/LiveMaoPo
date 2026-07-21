@@ -12,6 +12,20 @@ final class AndroidDeviceIdentityTests: XCTestCase {
         )
     }
 
+    func testRecognizesAdditionalGooglePlayCatalogModels() {
+        XCTAssertEqual(
+            AndroidDeviceIdentity.displayName(model: "CPH2791", marketName: nil),
+            "OPPO Find X9 Pro"
+        )
+        XCTAssertTrue(AndroidDeviceIdentity.isOPPOCompatible(
+            model: "CPH2791", manufacturer: nil, brand: nil, marketName: nil
+        ))
+        XCTAssertEqual(
+            AndroidDeviceIdentity.displayName(model: "OP5E11L1", marketName: nil),
+            "OPPO Find X9 Pro"
+        )
+    }
+
     func testManufacturerTakesPrecedenceOverOpaqueModelCode() {
         XCTAssertTrue(AndroidDeviceIdentity.isOPPOCompatible(
             model: "CPH9999", manufacturer: "OPPO", brand: "OPPO",
@@ -25,6 +39,9 @@ final class AndroidDeviceIdentityTests: XCTestCase {
         ))
         XCTAssertTrue(AndroidDeviceIdentity.hasKnownManufacturer(
             manufacturer: "Samsung", brand: nil
+        ))
+        XCTAssertFalse(AndroidDeviceIdentity.isOPPOCompatible(
+            model: "C00", manufacturer: "Samsung", brand: "Samsung", marketName: nil
         ))
     }
 

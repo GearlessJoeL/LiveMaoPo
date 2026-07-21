@@ -4,9 +4,7 @@ import Foundation
 public enum AndroidDeviceIdentity {
     private static let compatibleVendorTokens = ["oppo", "oplus", "oneplus", "realme"]
 
-    private static let knownOPPOModels: [String: String] = [
-        "PLG110": "OPPO Find X9 Pro",
-    ]
+    private static let knownOPPOModels = BundledOPPODeviceModels.names
 
     public static func isOPPOCompatible(
         model: String?,
@@ -22,7 +20,11 @@ public enum AndroidDeviceIdentity {
             return true
         }
 
-        guard let model else { return false }
+        // A positive manufacturer/brand from another vendor is stronger evidence than
+        // a short model-code collision in the bundled catalog (for example "C00").
+        if normalized(manufacturer) != nil || normalized(brand) != nil { return false }
+
+        guard let model = normalized(model) else { return false }
         return knownOPPOModels[model.uppercased()] != nil
     }
 

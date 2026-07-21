@@ -70,6 +70,11 @@ final class PhotoListViewModel {
         photos.filter(\.isLivePhoto).count
     }
 
+    /// 独立视频数量
+    var videoCount: Int {
+        photos.filter { $0.mediaKind.isVideo }.count
+    }
+
     /// 选中的 Live Photo 数量
     var selectedLivePhotoCount: Int {
         photos.filter { $0.isSelected && $0.isLivePhoto }.count
@@ -88,7 +93,13 @@ final class PhotoListViewModel {
     }
 
     /// 扫描照片并对比相册去重
-    func scanPhotos(days: Int, directories: [String], adbPath: String, serial: String) async {
+    func scanPhotos(
+        days: Int,
+        directories: [String],
+        adbPath: String,
+        serial: String,
+        includeVideos: Bool = true
+    ) async {
         isScanning = true
         errorMessage = nil
         photos = []
@@ -100,16 +111,16 @@ final class PhotoListViewModel {
                 days: days,
                 directories: directories,
                 adbPath: adbPath,
-                serial: serial
+                serial: serial,
+                includeVideos: includeVideos
             ) { found, _, status in
                 self.scanProgress = (found: found, total: found)
                 self.scanStatusText = status
             }
-
             guard !items.isEmpty else {
                 await MainActor.run {
                     self.isScanning = false
-                    self.scanStatusText = "未找到照片"
+                    self.scanStatusText = "未找到媒体文件"
                 }
                 return
             }
@@ -173,10 +184,15 @@ final class PhotoListViewModel {
                     markedItems[i].isAlreadyImported = true
                     markedItems[i].isSelected = false
                 case 2 where result.nameVote && result.dateVote:
-                    // 文件名+日期匹配，大小不匹配 → 可能是 Live Photo，等 Pass 2
-                    markedItems[i].possibleLiveDuplicate = true
-                    markedItems[i].matchedPhotosAppID = existingInfo.photosAppID
-                    pass2Candidates.append((index: i, info: existingInfo))
+                    if markedItems[i].mediaKind.isVideo {
+                        // 视频没有 Live Photo 升级语义，歧义匹配直接用 MD5 确认。
+                        md5Candidates.append((info: existingInfo, phonePath: markedItems[i].phonePath))
+                    } else {
+                        // 文件名+日期匹配，大小不匹配 → 可能是 Live Photo，等 Pass 2
+                        markedItems[i].possibleLiveDuplicate = true
+                        markedItems[i].matchedPhotosAppID = existingInfo.photosAppID
+                        pass2Candidates.append((index: i, info: existingInfo))
+                    }
                 case 2:
                     md5Candidates.append((info: existingInfo, phonePath: markedItems[i].phonePath))
                 default:
@@ -187,7 +203,7 @@ final class PhotoListViewModel {
             // 4. MD5 校验（仅对非 name+date 的 2 票候选）
             if !md5Candidates.isEmpty {
                 await MainActor.run {
-                    self.scanStatusText = "正在校验重复 (\(md5Candidates.count) 张)..."
+                    self.scanStatusText = "正在校验重复 (\(md5Candidates.count) 项)..."
                 }
 
                 let candidatePaths = md5Candidates.map { $0.phonePath }
@@ -220,7 +236,7 @@ final class PhotoListViewModel {
                 self.photos = markedItems
                 self.isScanning = false
                 self.scanProgress = (found: markedItems.count, total: markedItems.count)
-                self.scanStatusText = "共 \(markedItems.count) 张 (新增 \(self.newPhotoCount) 张, 已导入 \(importedCount) 张)"
+                self.scanStatusText = "共 \(markedItems.count) 项 (新增 \(self.newPhotoCount) 项, 已导入 \(importedCount) 项)"
             }
 
             // 5. 下载完整文件 + 生成缩略图 + Live Photo 检测
@@ -254,7 +270,7 @@ final class PhotoListViewModel {
                 }
 
                 let finalImported = photos.filter(\.isAlreadyImported).count
-                self.scanStatusText = "共 \(photos.count) 张 (新增 \(self.newPhotoCount) 张, 已导入 \(finalImported) 张)"
+                self.scanStatusText = "共 \(photos.count) 项 (新增 \(self.newPhotoCount) 项, 已导入 \(finalImported) 项)"
             }
         } catch {
             await MainActor.run {
@@ -339,12 +355,18 @@ final class PhotoListViewModel {
                     let path = photos[idx].phonePath
                     let expectedFileSize = photos[idx].fileSize
                     let modificationDate = photos[idx].modificationDate
+                    let mediaKind = photos[idx].mediaKind
+                    let videoThumbnailURI = photos[idx].videoThumbnailURI
+                    let videoThumbnailPath = photos[idx].videoThumbnailPath
                     group.addTask {
                         let r = await PhotoDiscoveryService.downloadAndMakeThumbnail(
                             phonePath: path, cacheDir: cacheDir,
                             adbPath: adbPath, serial: serial,
                             expectedFileSize: expectedFileSize,
-                            modificationDate: modificationDate
+                            modificationDate: modificationDate,
+                            mediaKind: mediaKind,
+                            videoThumbnailURI: videoThumbnailURI,
+                            videoThumbnailPath: videoThumbnailPath
                         )
                         return (idx, r)
                     }
@@ -369,7 +391,7 @@ final class PhotoListViewModel {
         isThumbLoading = false
         if failedCount > 0 {
             let detail = firstFailure ?? "未知错误"
-            errorMessage = "\(failedCount) 张照片预览加载失败：\(detail)。请保持手机解锁并确认 USB 调试连接后重新扫描。"
+            errorMessage = "\(failedCount) 个媒体文件预览加载失败：\(detail)。请保持手机解锁并确认 USB 调试连接后重新扫描。"
         }
     }
 

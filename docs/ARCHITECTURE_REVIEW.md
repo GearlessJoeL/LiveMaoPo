@@ -9,15 +9,15 @@ DeviceViewModel
   └─ ADBService：定位 ADB、轮询设备
 
 PhotoListViewModel
-  ├─ PhotoDiscoveryService：远端 find/stat、EXIF 快速预览、完整文件缓存
+  ├─ PhotoDiscoveryService：远端 find/stat、图片 EXIF 预览、视频稀疏首帧
   ├─ PhotosLibraryImportService：读取 Photos 近期资产、重复性确认
-  └─ PhotoItem：保存扫描、预览、选择和匹配状态
+  └─ PhotoItem：保存图片/视频类型、预览、选择和匹配状态
 
 ImportViewModel
   ├─ PhotoTransferService：补拉未缓存的选中原图
   ├─ LivePhotoDetector：OPPO 标记 + XMP 分类
   ├─ LivePhotoConverter：拆 JPEG/MP4、写 Apple 配对元数据
-  └─ PhotosLibraryImportService：普通照片或 Live Photo 入库
+  └─ PhotosLibraryImportService：普通照片、独立视频或 Live Photo 入库
 ```
 
 OPPO 实况照片是 JPEG、可选 GainMap 与尾部 MP4 的单文件容器。转换器从 XMP 的 `Container:Directory` 读取各段长度，拆出 JPEG 和 MP4，给二者写入共享 asset identifier，再以 PhotoKit 的 `.photo` 和 `.pairedVideo` 资源类型创建 Apple Live Photo。
@@ -37,6 +37,8 @@ OPPO 实况照片是 JPEG、可选 GainMap 与尾部 MP4 的单文件容器。�
 | 中 | 取消按钮立即把 UI 标成结束，但后台当前任务仍运行 | 取消阶段保持 importing 状态，当前安全点退出后才结束 |
 | 中 | Photos 大结果先 `waitUntilExit` 再读管道，可能因缓冲区填满死锁 | 复用持续排空 stdout/stderr 的进程执行器 |
 | 中 | Swift 6 可观察对象跨线程修改 | ViewModel 统一主 actor 隔离，阻塞 ADB 操作移出 UI actor |
+| 中 | 设备型号代码只能靠单条硬编码识别 | 内置 Google Play 官方 OPPO/OnePlus/realme 快照，共 1,941 个型号/设备代号，并提供 Python 手动更新器 |
+| 中 | 视频的文件名+日期歧义重复错误进入 Live Photo 二次判断 | 独立视频直接进入 MD5 校验，不使用 Live Photo 升级语义 |
 
 ## 3. 缩略图不能展示的情况
 
@@ -46,6 +48,7 @@ OPPO 实况照片是 JPEG、可选 GainMap 与尾部 MP4 的单文件容器。�
 - 文件在 `stat` 后仍被相机应用写入，导致远端大小/修改时间变化；新缓存键会避免使用旧内容，但本次传输仍可能失败。
 - JPEG/HEIC/DNG 本身损坏，或扩展名与实际编码不符。
 - 文件损坏或系统 ImageIO 不支持该编码时，完整传输后仍无法生成缩略图。
+- 独立视频的 MP4 元数据不在首尾 4 MiB 内、编码不受 AVFoundation 支持，或 2.8 秒预算耗尽时，视频保留占位图。
 - 手机存储权限变化、目录不可读、文件在扫描后被删除或移走。
 - 极慢 USB 链路在 90 秒完整拉取窗口内无法完成。
 
@@ -54,6 +57,7 @@ OPPO 实况照片是 JPEG、可选 GainMap 与尾部 MP4 的单文件容器。�
 ## 4. 本轮传输性能优化
 
 - 预览：对 JPEG 只拉取 256 KiB 文件头并安全解析 IFD1 中的 EXIF 内嵌缩略图；无内嵌预览时才回退完整文件。
+- 视频预览：优先读取 Android MediaStore 小图；PLG110 的旧缩略图表为空时，只读取视频开头 3 MiB 与末尾 1 MiB，构造临时稀疏 MP4 后解码首帧。完整视频只在用户确认导入后传输。
 - 并发：快速预览使用四路有界任务；完整文件传输对短暂的 ADB 断连最多重试两次。
 - 选择后传输：仅在导入阶段补拉没有完整缓存的选中项，未选照片不再必然消耗完整传输流量。
 - 缓存：完整缓存同时验证标识与期望大小，扫描、预览和导入之间安全复用。
@@ -61,6 +65,13 @@ OPPO 实况照片是 JPEG、可选 GainMap 与尾部 MP4 的单文件容器。�
 - 重复校验：手机端 MD5 每 30 条分批，避免远端 shell 命令长度溢出；Mac 端每次读取 1 MiB 做流式 MD5，降低峰值内存。
 - Photos 查询：持续排空进程管道，避免大量近期资产输出时卡死。
 - 导入：扫描预览已缓存完整文件时直接复用；会话结束自动清理临时转换文件，调试设置可选择保留。
+
+### PLG110 真机结果（2026-07-21）
+
+- 最近 7 天单目录扫描：5 个媒体文件、其中 1 个视频，耗时 2.599 秒。
+- 最近一年单目录扫描：704 个媒体文件、其中 43 个视频，耗时 14.165 秒。
+- 三个不同体积视频（约 5.5 MB、16.7 MB、925 MB）的首帧分别为 0.296、0.346、0.316 秒。
+- 同批视频预览实测约 0.49 秒/个，均低于 3 秒上限；生成结果均通过 ImageIO/JPEG 校验。
 
 ## 5. 后续架构优化建议
 

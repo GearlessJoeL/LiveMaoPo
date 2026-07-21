@@ -42,12 +42,18 @@ struct RootView: View {
             }
         }
         .confirmationDialog("确认导入", isPresented: $showImportConfirm) {
-            Button("导入 \(photoListVM.selectedCount) 张照片") { startImport() }
+            Button("导入 \(photoListVM.selectedCount) 项媒体") { startImport() }
             Button("取消", role: .cancel) {}
         } message: {
             let live = photoListVM.photos.filter { $0.isSelected && $0.isLivePhoto }.count
+            let video = photoListVM.photos.filter { $0.isSelected && $0.mediaKind.isVideo }.count
             let upgrade = photoListVM.photos.filter { $0.isSelected && $0.staticDuplicateInPhotosID != nil }.count
-            Text(upgradeMessage(selectedCount: photoListVM.selectedCount, live: live, upgrade: upgrade))
+            Text(upgradeMessage(
+                selectedCount: photoListVM.selectedCount,
+                live: live,
+                video: video,
+                upgrade: upgrade
+            ))
         }
         .task {
             deviceVM.customADBPath = preferences.adbCustomPath
@@ -110,7 +116,7 @@ struct RootView: View {
             }
             .labelsHidden()
             .frame(width: 65)
-            Text("的照片").font(.callout).foregroundStyle(.secondary)
+            Text("的媒体").font(.callout).foregroundStyle(.secondary)
         }
         .fixedSize()
     }
@@ -160,7 +166,7 @@ struct RootView: View {
                     .foregroundStyle(.orange)
                     .fixedSize()
             }
-            Text("共 \(photoListVM.pendingPhotos.count) 张待导入")
+            Text("共 \(photoListVM.pendingPhotos.count) 项待导入")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize()
@@ -177,6 +183,10 @@ struct RootView: View {
             if photoListVM.livePhotoCount > 0 {
                 Text("实况 \(photoListVM.livePhotoCount)")
                     .font(.caption).foregroundStyle(.yellow)
+            }
+            if photoListVM.videoCount > 0 {
+                Text("视频 \(photoListVM.videoCount)")
+                    .font(.caption).foregroundStyle(.blue)
             }
             if photoListVM.staticDuplicateCount > 0 {
                 Text("可升级 \(photoListVM.staticDuplicateCount)")
@@ -254,7 +264,7 @@ struct RootView: View {
 
             Divider()
 
-            // 照片网格（仅显示待导入的照片）
+            // 媒体网格（仅显示待导入的项目）
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 8) {
                     ForEach(photoListVM.pendingPhotos) { photo in
@@ -314,7 +324,7 @@ struct RootView: View {
     }
 
     private var selectionCount: some View {
-        Text("\(photoListVM.selectedCount) 张选中")
+        Text("\(photoListVM.selectedCount) 项选中")
             .font(.callout)
             .foregroundStyle(.secondary)
             .fixedSize()
@@ -324,7 +334,7 @@ struct RootView: View {
         Button {
             showImportConfirm = true
         } label: {
-            Label("开始导入 \(photoListVM.selectedCount) 张", systemImage: "square.and.arrow.down")
+            Label("开始导入 \(photoListVM.selectedCount) 项", systemImage: "square.and.arrow.down")
                 .fontWeight(.semibold)
                 .frame(minWidth: 150)
         }
@@ -347,7 +357,7 @@ struct RootView: View {
             Spacer()
             ProgressView().scaleEffect(1.2)
             Text(photoListVM.scanStatusText).font(.headline).foregroundStyle(.secondary)
-            if let p = photoListVM.scanProgress { Text("\(p.found) 张").font(.caption).foregroundStyle(.tertiary) }
+            if let p = photoListVM.scanProgress { Text("\(p.found) 项").font(.caption).foregroundStyle(.tertiary) }
             Spacer()
         }
     }
@@ -357,7 +367,7 @@ struct RootView: View {
             Spacer()
             Image(systemName: "cable.connector").font(.system(size: 48)).foregroundStyle(.tertiary)
             if deviceVM.hasAnyDevice {
-                Text("点击上方「扫描照片」开始").font(.title3).foregroundStyle(.secondary)
+                Text("点击上方「扫描媒体」开始").font(.title3).foregroundStyle(.secondary)
             } else {
                 Text("请连接 OPPO 手机并开启 USB 调试").font(.title3).foregroundStyle(.secondary)
                 usageGuide
@@ -370,13 +380,13 @@ struct RootView: View {
         VStack(spacing: 20) {
             Spacer()
             Image(systemName: "tray.full").font(.system(size: 48)).foregroundStyle(.tertiary)
-            Text("所有照片已管理").font(.title3).foregroundStyle(.secondary)
-            Text("已导入 \(photoListVM.alreadyImportedCount) 张，已排除 \(photoListVM.excludedCount) 张")
+            Text("所有媒体已管理").font(.title3).foregroundStyle(.secondary)
+            Text("已导入 \(photoListVM.alreadyImportedCount) 项，已排除 \(photoListVM.excludedCount) 项")
                 .font(.callout).foregroundStyle(.tertiary)
             Button {
                 showManagedPhotos = true
             } label: {
-                Label("查看已管理照片", systemImage: "tray.full")
+                Label("查看已管理媒体", systemImage: "tray.full")
             }
             .buttonStyle(.bordered)
             Button {
@@ -394,7 +404,7 @@ struct RootView: View {
             Text("使用步骤：").font(.headline)
             GuideStep(number: "1", text: "USB 连接手机 → 开启「开发者选项」→「USB 调试」")
             GuideStep(number: "2", text: "手机上弹出的授权对话框选「允许」")
-            GuideStep(number: "3", text: "点击刷新按钮或上方「扫描照片」")
+            GuideStep(number: "3", text: "点击刷新按钮或上方「扫描媒体」")
         }
         .padding().background(.quinary, in: RoundedRectangle(cornerRadius: 10))
     }
@@ -409,7 +419,7 @@ struct RootView: View {
 
     private var scanButtonTitle: String {
         if photoListVM.isScanning { return "扫描中…" }
-        if photoListVM.photos.isEmpty { return "扫描照片" }
+        if photoListVM.photos.isEmpty { return "扫描媒体" }
         if scanNeedsRefresh { return "按 \(preferences.daysToImport) 天重新扫描" }
         return "重新扫描"
     }
@@ -417,11 +427,11 @@ struct RootView: View {
     private var importButtonHelp: String {
         if scanNeedsRefresh { return "日期已更改，请先按新日期重新扫描" }
         if photoListVM.isThumbLoading { return "预览文件准备完成后可开始导入" }
-        return "导入已选照片"
+        return "导入已选媒体"
     }
 
-    private func upgradeMessage(selectedCount: Int, live: Int, upgrade: Int) -> String {
-        var msg = "将导入 \(selectedCount) 张照片到照片图库\n含 \(live) 张实况照片"
+    private func upgradeMessage(selectedCount: Int, live: Int, video: Int, upgrade: Int) -> String {
+        var msg = "将导入 \(selectedCount) 项媒体到照片图库\n含 \(live) 张实况照片、\(video) 个视频"
         if upgrade > 0 { msg += "\n其中 \(upgrade) 张将替换已有的静态版" }
         return msg
     }
@@ -435,7 +445,8 @@ struct RootView: View {
             days: requestedDays,
             directories: preferences.selectedCameraDirectories,
             adbPath: deviceVM.adbPath,
-            serial: deviceVM.selectedDevice?.serial ?? ""
+            serial: deviceVM.selectedDevice?.serial ?? "",
+            includeVideos: preferences.includeVideos
         )
         if !photoListVM.photos.isEmpty {
             lastScannedDays = requestedDays

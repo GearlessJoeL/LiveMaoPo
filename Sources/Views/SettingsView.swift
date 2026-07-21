@@ -93,7 +93,7 @@ struct SettingsView: View {
 
                 // 高级设置
                 Section {
-                    Toggle("跳过独立视频文件", isOn: $prefs.skipVideos)
+                    Toggle("扫描独立视频", isOn: $prefs.includeVideos)
                     Toggle("保留临时文件（调试用）", isOn: $prefs.keepTempFiles)
                 } header: {
                     Label("高级设置", systemImage: "wrench.adjustable")
@@ -101,7 +101,7 @@ struct SettingsView: View {
 
                 // 关于
                 Section {
-                    HStack { Text("版本"); Spacer(); Text("1.0.0").foregroundStyle(.secondary) }
+                    HStack { Text("版本"); Spacer(); Text("1.1.0").foregroundStyle(.secondary) }
                     HStack { Text("最低系统"); Spacer(); Text("macOS 14.0").foregroundStyle(.secondary) }
                 } header: {
                     Label("关于", systemImage: "info.circle")

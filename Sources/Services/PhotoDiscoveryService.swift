@@ -19,6 +19,7 @@ final class PhotoDiscoveryService: @unchecked Sendable {
         directories: [String],
         adbPath: String,
         serial: String,
+        includeVideos: Bool = true,
         progressHandler: (@MainActor @Sendable (Int, Int, String) -> Void)? = nil
     ) async throws -> [PhotoItem] {
         var allPhotos: [PhotoItem] = []
@@ -26,11 +27,26 @@ final class PhotoDiscoveryService: @unchecked Sendable {
         for directory in directories {
             await progressHandler?(allPhotos.count, allPhotos.count, "正在扫描 \(directory)...")
             if let photos = try? await scanDirectory(
-                directory: directory, days: days, adbPath: adbPath, serial: serial
+                directory: directory,
+                days: days,
+                adbPath: adbPath,
+                serial: serial,
+                includeVideos: includeVideos
             ) {
                 allPhotos.append(contentsOf: photos)
             }
             // 目录不存在或其他错误：静默跳过，继续下一个目录
+        }
+
+        if allPhotos.contains(where: { $0.mediaKind.isVideo }) {
+            let references = queryVideoThumbnailReferences(adbPath: adbPath, serial: serial)
+            for index in allPhotos.indices where allPhotos[index].mediaKind.isVideo {
+                guard let reference = references[
+                    MediaStoreOutputParser.normalizedStoragePath(allPhotos[index].phonePath)
+                ] else { continue }
+                allPhotos[index].videoThumbnailURI = reference.contentURI
+                allPhotos[index].videoThumbnailPath = reference.remotePath
+            }
         }
 
         allPhotos.sort { $0.modificationDate > $1.modificationDate }
@@ -53,13 +69,35 @@ final class PhotoDiscoveryService: @unchecked Sendable {
         adbPath: String,
         serial: String,
         expectedFileSize: Int64? = nil,
-        modificationDate: Date? = nil
+        modificationDate: Date? = nil,
+        mediaKind: MediaFileKind = .image,
+        videoThumbnailURI: String? = nil,
+        videoThumbnailPath: String? = nil
     ) async -> ThumbnailResult {
         let namespace = [
             serial,
             expectedFileSize.map(String.init) ?? "unknown-size",
             modificationDate.map { String(Int64($0.timeIntervalSince1970)) } ?? "unknown-date",
         ].joined(separator: "|")
+
+        if mediaKind.isVideo {
+            let thumbnail = VideoThumbnailService.load(
+                phonePath: phonePath,
+                thumbnailURI: videoThumbnailURI,
+                thumbnailPath: videoThumbnailPath,
+                cacheDir: cacheDir,
+                adbPath: adbPath,
+                serial: serial,
+                namespace: namespace,
+                expectedFileSize: expectedFileSize
+            )
+            return ThumbnailResult(
+                pngData: thumbnail,
+                cachedFileURL: nil,
+                isLivePhoto: false,
+                errorMessage: nil
+            )
+        }
         let localURL = cacheDir.appendingPathComponent(
             SafePath.cacheFileName(for: phonePath, namespace: namespace)
         )
@@ -233,13 +271,18 @@ final class PhotoDiscoveryService: @unchecked Sendable {
         directory: String,
         days: Int,
         adbPath: String,
-        serial: String
+        serial: String,
+        includeVideos: Bool
     ) async throws -> [PhotoItem] {
         let quotedDirectory = SafePath.shellQuote(directory)
+        let videoClauses = includeVideos
+            ? "-o -iname '*.mp4' -o -iname '*.mov' -o -iname '*.m4v' -o -iname '*.3gp'"
+            : ""
         let findCommand = """
             find \(quotedDirectory) -maxdepth 1 -type f -mtime -\(max(1, days)) \
             \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \
-               -o -iname '*.heic' -o -iname '*.dng' \\) \
+               -o -iname '*.heic' -o -iname '*.heif' -o -iname '*.dng' \
+               \(videoClauses) \\) \
             2>/dev/null | grep -vi 'trash' | grep -v '/\\.'
             """
 
@@ -249,7 +292,12 @@ final class PhotoDiscoveryService: @unchecked Sendable {
                 command: findCommand, adbPath: adbPath, serial: serial, timeout: 60
             )
         } catch {
-            output = try await scanWithLS(directory: directory, adbPath: adbPath, serial: serial)
+            output = try await scanWithLS(
+                directory: directory,
+                adbPath: adbPath,
+                serial: serial,
+                includeVideos: includeVideos
+            )
         }
 
         let filePaths = output
@@ -258,9 +306,8 @@ final class PhotoDiscoveryService: @unchecked Sendable {
             .filter { line in
                 guard !line.isEmpty else { return false }
                 let lower = line.lowercased()
-                guard lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")
-                    || lower.hasSuffix(".png") || lower.hasSuffix(".heic")
-                    || lower.hasSuffix(".dng") else { return false }
+                guard let mediaKind = MediaFileKind(fileName: line),
+                      includeVideos || !mediaKind.isVideo else { return false }
                 guard !lower.contains("no such file"),
                       !lower.contains("permission denied"),
                       !lower.contains("trash"),
@@ -276,11 +323,19 @@ final class PhotoDiscoveryService: @unchecked Sendable {
         return metadata.filter { $0.modificationDate >= cutoff }
     }
 
-    private func scanWithLS(directory: String, adbPath: String, serial: String) async throws -> String {
+    private func scanWithLS(
+        directory: String,
+        adbPath: String,
+        serial: String,
+        includeVideos: Bool
+    ) async throws -> String {
         // ls 回退方案不按日期过滤，靠后续 getFileMetadata 拿到时间戳后在 Swift 侧过滤
         let directoryPattern = SafePath.shellQuote(directory)
+        let videoPatterns = includeVideos
+            ? "\(directoryPattern)/*.mp4 \(directoryPattern)/*.mov \(directoryPattern)/*.m4v \(directoryPattern)/*.3gp"
+            : ""
         return try adbService.shell(
-            command: "ls -1 \(directoryPattern)/*.jpg \(directoryPattern)/*.jpeg \(directoryPattern)/*.png \(directoryPattern)/*.heic 2>/dev/null | grep -vi trash",
+            command: "ls -1 \(directoryPattern)/*.jpg \(directoryPattern)/*.jpeg \(directoryPattern)/*.png \(directoryPattern)/*.heic \(directoryPattern)/*.heif \(directoryPattern)/*.dng \(videoPatterns) 2>/dev/null | grep -vi trash",
             adbPath: adbPath, serial: serial, timeout: 30
         )
     }
@@ -311,13 +366,37 @@ final class PhotoDiscoveryService: @unchecked Sendable {
                 let path = parts[2]
                 let name = URL(fileURLWithPath: path).lastPathComponent.lowercased()
                 if name.contains("trash") || name.hasPrefix(".") || name.contains("recycle") { continue }
+                guard let mediaKind = MediaFileKind(fileName: path) else { continue }
                 photos.append(PhotoItem(
                     phonePath: path, fileSize: fileSize,
-                    modificationDate: Date(timeIntervalSince1970: timestamp)
+                    modificationDate: Date(timeIntervalSince1970: timestamp),
+                    mediaKind: mediaKind
                 ))
             }
         }
         return photos
+    }
+
+    private func queryVideoThumbnailReferences(
+        adbPath: String,
+        serial: String
+    ) -> [String: VideoThumbnailReference] {
+        guard let thumbnails = try? adbService.shell(
+            command: "content query --uri content://media/external/video/thumbnails --projection _id:video_id:_data",
+            adbPath: adbPath,
+            serial: serial,
+            timeout: 15
+        ), !thumbnails.contains("No result found"),
+           let videos = try? adbService.shell(
+            command: "content query --uri content://media/external/video/media --projection _id:_data",
+            adbPath: adbPath,
+            serial: serial,
+            timeout: 15
+        ) else { return [:] }
+        return MediaStoreOutputParser.thumbnailReferences(
+            videoOutput: videos,
+            thumbnailOutput: thumbnails
+        )
     }
 
     // MARK: - MD5 批量计算

@@ -22,7 +22,7 @@ struct ImportCompleteView: View {
                     .font(.title2)
                     .fontWeight(.bold)
 
-                Text("成功导入: \(importVM.successfulCount) 张")
+                Text("成功导入: \(importVM.successfulCount) 项")
                     .foregroundStyle(.secondary)
 
                 if importVM.successfulLivePhotoCount > 0 {
@@ -30,8 +30,13 @@ struct ImportCompleteView: View {
                         .foregroundStyle(.yellow)
                 }
 
+                if importVM.successfulVideoCount > 0 {
+                    Text("其中视频: \(importVM.successfulVideoCount) 个")
+                        .foregroundStyle(.blue)
+                }
+
                 if !importVM.failedItems.isEmpty {
-                    Text("失败: \(importVM.failedItems.count) 张")
+                    Text("失败: \(importVM.failedItems.count) 项")
                         .foregroundStyle(.red)
                 }
             }

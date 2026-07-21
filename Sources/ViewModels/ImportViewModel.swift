@@ -28,6 +28,7 @@ final class ImportViewModel {
     var failedItems: [ImportErrorRecord] = []
     var successfulCount: Int = 0
     var successfulLivePhotoCount: Int = 0
+    var successfulVideoCount: Int = 0
     /// 成功导入的照片路径集合（用于调用方更新去重状态）
     var successfullyImportedPaths: Set<String> = []
 
@@ -60,6 +61,7 @@ final class ImportViewModel {
         completedCount = 0
         successfulCount = 0
         successfulLivePhotoCount = 0
+        successfulVideoCount = 0
         successfullyImportedPaths = []
         failedItems = []
 
@@ -98,6 +100,16 @@ final class ImportViewModel {
                         adbPath: adbPath,
                         serial: serial
                     )
+                }
+
+                if item.mediaKind.isVideo {
+                    updateProgress(progress, itemName: item.fileName, phase: .importing)
+                    try await importService.importVideo(fileURL: localURL)
+                    successfulCount += 1
+                    successfulVideoCount += 1
+                    successfullyImportedPaths.insert(item.phonePath)
+                    completedCount = index + 1
+                    continue
                 }
 
                 // Step 2: 检测是否为 Live Photo
@@ -160,7 +172,7 @@ final class ImportViewModel {
         }
 
         updateProgress(1.0, itemName: "", phase: isCancelled ? .cancelled : .completed)
-        print("📊 [导入] 完成: 成功 \(successfulCount) 张 (Live \(successfulLivePhotoCount)), 失败 \(failedItems.count) 张")
+        print("📊 [导入] 完成: 成功 \(successfulCount) 项 (Live \(successfulLivePhotoCount), 视频 \(successfulVideoCount)), 失败 \(failedItems.count) 项")
         for err in failedItems {
             print("   ❌ \(err.photoName): \(err.message)")
         }

@@ -21,8 +21,8 @@ final class ImportPreferences {
         "/sdcard/Pictures",
     ]
 
-    /// 是否跳过独立视频文件（非实况照片的 .mp4 文件）
-    var skipVideos: Bool = true
+    /// 是否扫描并导入独立视频文件
+    var includeVideos: Bool = true
 
     /// 是否仅选择实况照片
     var selectOnlyLivePhotos: Bool = false
