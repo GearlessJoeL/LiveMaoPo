@@ -418,6 +418,17 @@ final class PhotoListViewModel {
         photos[idx].isSelected.toggle()
     }
 
+    func selectionState(for phonePath: String) -> Bool {
+        indexFor(phonePath: phonePath).map { photos[$0].isSelected } ?? false
+    }
+
+    func setSelection(_ isSelected: Bool, for phonePath: String) {
+        guard let idx = indexFor(phonePath: phonePath),
+              !photos[idx].isExcluded,
+              !photos[idx].isAlreadyImported else { return }
+        photos[idx].isSelected = isSelected
+    }
+
     /// 排除照片
     func excludePhoto(phonePath: String) {
         guard let idx = indexFor(phonePath: phonePath) else { return }

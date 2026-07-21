@@ -84,6 +84,11 @@ struct PhotoItem: Identifiable, Hashable, Sendable {
         return formatter.string(from: modificationDate)
     }
 
+    /// 缩略图上显示的拍摄时间。昨天和前天使用更易扫读的相对日期。
+    var previewTimestamp: String {
+        MediaTimestampFormatter.string(for: modificationDate)
+    }
+
     func hash(into hasher: inout Hasher) {
         hasher.combine(phonePath)
     }

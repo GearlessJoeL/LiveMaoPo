@@ -3,8 +3,7 @@ import SwiftUI
 /// 照片缩略图组件
 struct PhotoThumbnail: View {
     let photo: PhotoItem
-    let isSelected: Bool
-    let onTap: () -> Void
+    @Binding var isSelected: Bool
     let onExclude: () -> Void
     let onRestore: () -> Void
 
@@ -13,11 +12,13 @@ struct PhotoThumbnail: View {
 
     var body: some View {
         thumbnailCore
-            .scaleEffect(isDimmed ? 0.88 : 1.0)
-            .opacity(isDimmed ? 0.45 : 1.0)
+            .scaleEffect(isDimmed ? 0.94 : 1.0)
+            .opacity(isDimmed ? 0.68 : 1.0)
             .animation(.easeInOut(duration: 0.2), value: isSelected)
+            .overlay(alignment: .topLeading) { mediaBadges.padding(6) }
+            .overlay(alignment: .topTrailing) { stateBadges.padding(5) }
             .contextMenu { contextMenuContent }
-            .onTapGesture { onTap() }
+            .onTapGesture { isSelected.toggle() }
     }
 
     // MARK: - 缩略图核心
@@ -39,12 +40,12 @@ struct PhotoThumbnail: View {
                 }
             }
             .overlay(alignment: .bottomLeading) {
-                // 文件名
+                // 拍摄时间
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(photo.fileName)
-                            .font(.system(size: 9)).lineLimit(1)
-                            .foregroundStyle(.white.opacity(0.55))
+                        Text(photo.previewTimestamp)
+                            .font(.system(size: 10, weight: .medium)).lineLimit(1)
+                            .foregroundStyle(.white.opacity(0.9))
                         Text(photo.formattedSize)
                             .font(.system(size: 8))
                             .foregroundStyle(.white.opacity(0.35))
@@ -55,32 +56,35 @@ struct PhotoThumbnail: View {
                 }
                 .padding(3)
             }
-            .overlay(alignment: .topTrailing) {
-                // 标签
-                HStack(spacing: 2) {
-                    if photo.isExcluded {
-                        ExcludedBadge()
-                    } else if photo.isAlreadyImported {
-                        AlreadyImportedBadge()
-                    }
-                    if photo.staticDuplicateInPhotosID != nil {
-                        UpgradeBadge()
-                    }
-                    if photo.mediaKind.isVideo { VideoBadge() }
-                    if photo.isLivePhoto { LivePhotoBadge() }
-                    if !photo.isExcluded {
-                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                            .font(.body)
-                            .foregroundStyle(isSelected ? .blue : .white)
-                            .shadow(radius: 1)
-                    }
-                }
-                .padding(3)
-            }
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay {
                 borderOverlay
             }
+    }
+
+    @ViewBuilder
+    private var mediaBadges: some View {
+        HStack(spacing: 3) {
+            if photo.mediaKind.isVideo { VideoBadge() }
+            if photo.isLivePhoto { LivePhotoBadge() }
+        }
+    }
+
+    private var stateBadges: some View {
+        HStack(spacing: 3) {
+            if photo.isExcluded {
+                ExcludedBadge()
+            } else if photo.isAlreadyImported {
+                AlreadyImportedBadge()
+            }
+            if photo.staticDuplicateInPhotosID != nil { UpgradeBadge() }
+            if !photo.isExcluded {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(isSelected ? .blue : .white)
+                    .shadow(color: .black.opacity(0.55), radius: 2)
+            }
+        }
     }
 
     // MARK: - 边框

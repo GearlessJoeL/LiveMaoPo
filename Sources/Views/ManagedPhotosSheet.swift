@@ -178,9 +178,9 @@ struct ManagedPhotoThumbnail: View {
             }
             .overlay(alignment: .bottomLeading) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(photo.fileName)
-                        .font(.system(size: 9)).lineLimit(1)
-                        .foregroundStyle(.white.opacity(0.55))
+                    Text(photo.previewTimestamp)
+                        .font(.system(size: 10, weight: .medium)).lineLimit(1)
+                        .foregroundStyle(.white.opacity(0.9))
                     Text(photo.formattedSize)
                         .font(.system(size: 8))
                         .foregroundStyle(.white.opacity(0.35))
@@ -189,6 +189,13 @@ struct ManagedPhotoThumbnail: View {
                 .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 3))
                 .padding(3)
             }
+            .overlay(alignment: .topLeading) {
+                HStack(spacing: 3) {
+                    if photo.mediaKind.isVideo { VideoBadge() }
+                    if photo.isLivePhoto { LivePhotoBadge() }
+                }
+                .padding(6)
+            }
             .overlay(alignment: .topTrailing) {
                 HStack(spacing: 2) {
                     if tab == .excluded {
@@ -196,13 +203,11 @@ struct ManagedPhotoThumbnail: View {
                     } else {
                         AlreadyImportedBadge()
                     }
-                    if photo.mediaKind.isVideo { VideoBadge() }
-                    if photo.isLivePhoto { LivePhotoBadge() }
                     Button {
                         onRestore()
                     } label: {
                         Image(systemName: "arrow.uturn.backward.circle.fill")
-                            .font(.body)
+                            .font(.system(size: 22, weight: .semibold))
                             .foregroundStyle(.blue)
                             .shadow(radius: 1)
                     }

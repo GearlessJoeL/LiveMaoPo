@@ -270,8 +270,10 @@ struct RootView: View {
                     ForEach(photoListVM.pendingPhotos) { photo in
                         PhotoThumbnail(
                             photo: photo,
-                            isSelected: photo.isSelected,
-                            onTap: { photoListVM.toggleSelection(for: photo.phonePath) },
+                            isSelected: Binding(
+                                get: { photoListVM.selectionState(for: photo.phonePath) },
+                                set: { photoListVM.setSelection($0, for: photo.phonePath) }
+                            ),
                             onExclude: { photoListVM.excludePhoto(phonePath: photo.phonePath) },
                             onRestore: {}  // pendingPhotos 中没有需要恢复的，此回调不使用
                         )
