@@ -16,6 +16,27 @@ extension Process {
         timeout: TimeInterval = 60,
         environment: [String: String]? = nil
     ) throws -> (stdout: String, stderr: String, exitCode: Int32) {
+        let result = try executeData(
+            executableURL: executableURL,
+            arguments: arguments,
+            timeout: timeout,
+            environment: environment
+        )
+        return (
+            stdout: String(data: result.stdout, encoding: .utf8) ?? "",
+            stderr: String(data: result.stderr, encoding: .utf8) ?? "",
+            exitCode: result.exitCode
+        )
+    }
+
+    /// Executes a command without decoding stdout. Required for `adb exec-out`,
+    /// whose payload may be binary image data rather than UTF-8 text.
+    static func executeData(
+        executableURL: URL,
+        arguments: [String],
+        timeout: TimeInterval = 60,
+        environment: [String: String]? = nil
+    ) throws -> (stdout: Data, stderr: Data, exitCode: Int32) {
         let process = Process()
         process.executableURL = executableURL
         process.arguments = arguments
@@ -79,11 +100,7 @@ extension Process {
             box.appendStderr(tail)
         }
 
-        return (
-            stdout: String(data: box.stdout, encoding: .utf8) ?? "",
-            stderr: String(data: box.stderr, encoding: .utf8) ?? "",
-            exitCode: process.terminationStatus
-        )
+        return (stdout: box.stdout, stderr: box.stderr, exitCode: process.terminationStatus)
     }
 }
 

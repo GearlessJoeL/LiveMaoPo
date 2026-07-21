@@ -1,7 +1,7 @@
 import Foundation
 
 /// 照片元数据模型
-struct PhotoItem: Identifiable, Hashable {
+struct PhotoItem: Identifiable, Hashable, Sendable {
     /// 手机上的绝对路径，作为唯一 ID
     var id: String { phonePath }
 
@@ -84,7 +84,7 @@ struct PhotoItem: Identifiable, Hashable {
 }
 
 /// 检测状态
-enum DetectionStatus {
+enum DetectionStatus: Sendable {
     case pending
     case detecting
     case detected
@@ -92,7 +92,7 @@ enum DetectionStatus {
 }
 
 /// 导入项目状态
-enum ImportItemStatus {
+enum ImportItemStatus: Sendable {
     case pending
     case transferring
     case converting

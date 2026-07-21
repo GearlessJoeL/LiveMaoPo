@@ -4,12 +4,14 @@ import Observation
 // MARK: - 设备 ViewModel
 
 @Observable
+@MainActor
 final class DeviceViewModel {
     var adbPath: String = ""
     var adbStatus: ADBStatus = .locating
     var devices: [DeviceInfo] = []
     var selectedDevice: DeviceInfo?
     var errorMessage: String?
+    var customADBPath: String = ""
 
     private let adbService = ADBService.shared
     private var pollingTask: Task<Void, Never>?
@@ -36,14 +38,14 @@ final class DeviceViewModel {
         errorMessage = nil
 
         do {
-            // 定位 ADB
-            adbPath = try adbService.locateADB(customPath: nil)
-
-            // 启动 ADB 服务
-            try adbService.startServer(adbPath: adbPath)
-
-            // 列出设备
-            devices = try adbService.listDevices(adbPath: adbPath)
+            let requestedPath = customADBPath
+            let result = try await Task.detached { [adbService] in
+                let path = try adbService.locateADB(customPath: requestedPath)
+                try adbService.startServer(adbPath: path)
+                return (path, try adbService.listDevices(adbPath: path))
+            }.value
+            adbPath = result.0
+            devices = result.1
 
             if devices.isEmpty {
                 errorMessage = "未检测到已连接的设备"

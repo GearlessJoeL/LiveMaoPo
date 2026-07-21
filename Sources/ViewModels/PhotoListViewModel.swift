@@ -102,10 +102,8 @@ final class PhotoListViewModel {
                 adbPath: adbPath,
                 serial: serial
             ) { found, _, status in
-                Task { @MainActor in
-                    self.scanProgress = (found: found, total: found)
-                    self.scanStatusText = status
-                }
+                self.scanProgress = (found: found, total: found)
+                self.scanStatusText = status
             }
 
             guard !items.isEmpty else {
@@ -130,9 +128,9 @@ final class PhotoListViewModel {
             ) ?? Date().addingTimeInterval(-Double(days + 1) * 86400)
 
             let existingPhotos = await importService.fetchExistingPhotos(sinceDate: sinceDate)
-            var photoInfoByName: [String: ExistingPhotoInfo] = [:]
+            var photoInfoByName: [String: [ExistingPhotoInfo]] = [:]
             for info in existingPhotos {
-                photoInfoByName[info.fileName.lowercased()] = info
+                photoInfoByName[info.fileName.lowercased(), default: []].append(info)
             }
 
             var markedItems = items
@@ -147,7 +145,20 @@ final class PhotoListViewModel {
                     continue
                 }
 
-                guard let existingInfo = photoInfoByName[markedItems[i].fileName.lowercased()] else {
+                guard let sameNameItems = photoInfoByName[markedItems[i].fileName.lowercased()],
+                      let existingInfo = sameNameItems.max(by: { lhs, rhs in
+                          let left = lhs.match(
+                              phoneFileName: markedItems[i].fileName,
+                              phoneFileSize: markedItems[i].fileSize,
+                              phoneDate: markedItems[i].modificationDate
+                          ).confidence
+                          let right = rhs.match(
+                              phoneFileName: markedItems[i].fileName,
+                              phoneFileSize: markedItems[i].fileSize,
+                              phoneDate: markedItems[i].modificationDate
+                          ).confidence
+                          return left < right
+                      }) else {
                     continue
                 }
 
@@ -315,18 +326,22 @@ final class PhotoListViewModel {
 
         let cacheDir = fileCacheDir
 
-        // 每批 5 张并行下载（平衡速度和连接压力），每完成一张立刻刷新 UI
-        for batchStart in stride(from: 0, to: total, by: 5) {
-            let batchEnd = min(batchStart + 5, total)
+        // 三路并发通常能跑满 USB，同时避免多个完整 adb pull 互相争抢而超时。
+        for batchStart in stride(from: 0, to: total, by: 3) {
+            let batchEnd = min(batchStart + 3, total)
             let batchIndices = Array(pendingIndices[batchStart..<batchEnd])
 
             await withTaskGroup(of: (Int, PhotoDiscoveryService.ThumbnailResult).self) { group in
                 for idx in batchIndices {
                     let path = photos[idx].phonePath
+                    let expectedFileSize = photos[idx].fileSize
+                    let modificationDate = photos[idx].modificationDate
                     group.addTask {
                         let r = await PhotoDiscoveryService.downloadAndMakeThumbnail(
                             phonePath: path, cacheDir: cacheDir,
-                            adbPath: adbPath, serial: serial
+                            adbPath: adbPath, serial: serial,
+                            expectedFileSize: expectedFileSize,
+                            modificationDate: modificationDate
                         )
                         return (idx, r)
                     }

@@ -1,11 +1,14 @@
 import Foundation
 import AppKit
 import ImageIO
+#if canImport(SafetyCore)
+import SafetyCore
+#endif
 
 // MARK: - 照片发现服务
 
 /// 扫描手机 DCIM 目录，枚举近期照片，下载完整文件并生成缩略图
-final class PhotoDiscoveryService {
+final class PhotoDiscoveryService: @unchecked Sendable {
     private let adbService = ADBService.shared
 
     // MARK: - 扫描入口
@@ -16,12 +19,12 @@ final class PhotoDiscoveryService {
         directories: [String],
         adbPath: String,
         serial: String,
-        progressHandler: ((Int, Int, String) -> Void)? = nil
+        progressHandler: (@MainActor @Sendable (Int, Int, String) -> Void)? = nil
     ) async throws -> [PhotoItem] {
         var allPhotos: [PhotoItem] = []
 
         for directory in directories {
-            progressHandler?(allPhotos.count, allPhotos.count, "正在扫描 \(directory)...")
+            await progressHandler?(allPhotos.count, allPhotos.count, "正在扫描 \(directory)...")
             if let photos = try? await scanDirectory(
                 directory: directory, days: days, adbPath: adbPath, serial: serial
             ) {
@@ -47,23 +50,60 @@ final class PhotoDiscoveryService {
         phonePath: String,
         cacheDir: URL,
         adbPath: String,
-        serial: String
+        serial: String,
+        expectedFileSize: Int64? = nil,
+        modificationDate: Date? = nil
     ) async -> ThumbnailResult {
-        let fileName = URL(fileURLWithPath: phonePath).lastPathComponent
-        let localURL = cacheDir.appendingPathComponent(fileName)
+        let namespace = [
+            serial,
+            expectedFileSize.map(String.init) ?? "unknown-size",
+            modificationDate.map { String(Int64($0.timeIntervalSince1970)) } ?? "unknown-date",
+        ].joined(separator: "|")
+        let localURL = cacheDir.appendingPathComponent(
+            SafePath.cacheFileName(for: phonePath, namespace: namespace)
+        )
 
         // 避免重复下载
         if FileManager.default.fileExists(atPath: localURL.path),
            let attrs = try? FileManager.default.attributesOfItem(atPath: localURL.path),
-           (attrs[.size] as? Int64 ?? 0) > 0 {
+           let cachedSize = attrs[.size] as? Int64,
+           cachedSize > 0,
+           expectedFileSize == nil || cachedSize == expectedFileSize {
             return makeResult(from: localURL)
+        }
+
+        // A stale or partial cache entry must never be imported as another device file.
+        try? FileManager.default.removeItem(at: localURL)
+
+        // Fast path: most camera JPEG/DNG files carry an embedded preview near the
+        // beginning. Pulling only 512 KiB makes the grid responsive and avoids
+        // downloading every unselected full-resolution original.
+        if let previewData = try? Process.executeData(
+            executableURL: URL(fileURLWithPath: adbPath),
+            arguments: [
+                "-s", serial, "exec-out",
+                "dd if=\(SafePath.shellQuote(phonePath)) bs=262144 count=2 2>/dev/null",
+            ],
+            timeout: 20
+        ).stdout,
+           !previewData.isEmpty,
+           let previewJPEG = makeThumbnailJPEG(
+                from: previewData,
+                maxPixel: 300,
+                dataIsComplete: expectedFileSize.map { Int64(previewData.count) >= $0 } ?? false
+           ) {
+            let isLive = BinaryDataScanner.containsOPPOMarker(in: previewData)
+                || BinaryDataScanner.containsOPPOXMPNamespace(in: previewData)
+            return ThumbnailResult(pngData: previewJPEG, cachedFileURL: nil, isLivePhoto: isLive)
         }
 
         // adb pull 带超时（大文件最多等 90 秒）
         do {
-            let result = try Process.execute(
-                executableURL: URL(fileURLWithPath: adbPath),
-                arguments: ["-s", serial, "pull", phonePath, localURL.path],
+            let result = try ADBFilePuller.pull(
+                phonePath: phonePath,
+                localURL: localURL,
+                adbPath: adbPath,
+                serial: serial,
                 timeout: 90
             )
 
@@ -93,20 +133,47 @@ final class PhotoDiscoveryService {
         }()
 
         // 缩略图（从完整文件解码，保证正确）
-        let png = makeThumbnailPNG(from: localURL, maxPixel: 300)
+        let png = makeThumbnailJPEG(from: localURL, maxPixel: 300)
 
         return ThumbnailResult(pngData: png, cachedFileURL: localURL, isLivePhoto: isLive)
     }
 
     /// 从完整 JPEG/HEIC/PNG 文件生成缩略图 JPEG（ImageIO，线程安全）
-    private static func makeThumbnailPNG(from fileURL: URL, maxPixel: CGFloat) -> Data? {
+    private static func makeThumbnailJPEG(from fileURL: URL, maxPixel: CGFloat) -> Data? {
         guard let src = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
 
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
+        return makeThumbnailJPEG(from: src, maxPixel: maxPixel, createFromFullImage: true)
+    }
+
+    private static func makeThumbnailJPEG(
+        from data: Data,
+        maxPixel: CGFloat,
+        dataIsComplete: Bool
+    ) -> Data? {
+        let src = CGImageSourceCreateIncremental(nil)
+        CGImageSourceUpdateData(src, data as CFData, dataIsComplete)
+
+        // Incomplete sources may still expose an embedded EXIF/DNG thumbnail.
+        // Never ask ImageIO to decode the absent full-resolution tail in that case.
+        return makeThumbnailJPEG(
+            from: src,
+            maxPixel: maxPixel,
+            createFromFullImage: dataIsComplete
+        )
+    }
+
+    private static func makeThumbnailJPEG(
+        from src: CGImageSource,
+        maxPixel: CGFloat,
+        createFromFullImage: Bool
+    ) -> Data? {
+        var options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
         ]
+        if createFromFullImage {
+            options[kCGImageSourceCreateThumbnailFromImageAlways] = true
+        }
 
         guard let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else {
             return nil
@@ -132,8 +199,9 @@ final class PhotoDiscoveryService {
         adbPath: String,
         serial: String
     ) async throws -> [PhotoItem] {
+        let quotedDirectory = SafePath.shellQuote(directory)
         let findCommand = """
-            find \(directory) -maxdepth 1 -type f -mtime -\(days) \
+            find \(quotedDirectory) -maxdepth 1 -type f -mtime -\(max(1, days)) \
             \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \
                -o -iname '*.heic' -o -iname '*.dng' \\) \
             2>/dev/null | grep -vi 'trash' | grep -v '/\\.'
@@ -167,13 +235,16 @@ final class PhotoDiscoveryService {
             }
 
         guard !filePaths.isEmpty else { return [] }
-        return try await getFileMetadata(filePaths: filePaths, adbPath: adbPath, serial: serial)
+        let metadata = try await getFileMetadata(filePaths: filePaths, adbPath: adbPath, serial: serial)
+        let cutoff = Date().addingTimeInterval(-Double(max(1, days)) * 86_400)
+        return metadata.filter { $0.modificationDate >= cutoff }
     }
 
     private func scanWithLS(directory: String, adbPath: String, serial: String) async throws -> String {
         // ls 回退方案不按日期过滤，靠后续 getFileMetadata 拿到时间戳后在 Swift 侧过滤
+        let directoryPattern = SafePath.shellQuote(directory)
         return try adbService.shell(
-            command: "ls -1 \(directory)/*.jpg \(directory)/*.jpeg \(directory)/*.png \(directory)/*.heic 2>/dev/null | grep -vi trash",
+            command: "ls -1 \(directoryPattern)/*.jpg \(directoryPattern)/*.jpeg \(directoryPattern)/*.png \(directoryPattern)/*.heic 2>/dev/null | grep -vi trash",
             adbPath: adbPath, serial: serial, timeout: 30
         )
     }
@@ -185,7 +256,7 @@ final class PhotoDiscoveryService {
 
         for chunk in stride(from: 0, to: filePaths.count, by: chunkSize) {
             let batch = Array(filePaths[chunk..<min(chunk + chunkSize, filePaths.count)])
-            let pathsEscaped = batch.map { "\"\($0)\"" }.joined(separator: " ")
+            let pathsEscaped = batch.map(SafePath.shellQuote).joined(separator: " ")
             let cmd = "for f in \(pathsEscaped); do [ -f \"$f\" ] && stat -c '%s|%Y|%n' \"$f\" 2>/dev/null; done"
 
             let output: String
@@ -220,27 +291,19 @@ final class PhotoDiscoveryService {
     func computePhoneMD5s(filePaths: [String], adbPath: String, serial: String) async -> [String: String] {
         guard !filePaths.isEmpty else { return [:] }
 
-        // Android toybox md5sum 格式: "<md5hex>  <path>"
-        // 批量执行比逐个调用快很多
-        let pathsArg = filePaths.map { "\"\($0)\"" }.joined(separator: " ")
-        let cmd = "for f in \(pathsArg); do md5sum \"$f\" 2>/dev/null; done"
+        // Android toybox md5sum 格式: "<md5hex>  <path>". Chunking avoids
+        // remote shell command-length limits for a large duplicate candidate set.
+        var hashes: [String: String] = [:]
+        for start in stride(from: 0, to: filePaths.count, by: 30) {
+            let batch = filePaths[start..<min(start + 30, filePaths.count)]
+            let pathsArg = batch.map(SafePath.shellQuote).joined(separator: " ")
+            let cmd = "for f in \(pathsArg); do md5sum \"$f\" 2>/dev/null; done"
 
-        guard let output = try? adbService.shell(
-            command: cmd, adbPath: adbPath, serial: serial, timeout: 120
-        ) else { return [:] }
-
-        var result: [String: String] = [:]
-        for line in output.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty else { continue }
-            // md5sum 输出: "d41d8cd98f00b204e9800998ecf8427e  /path/to/file"
-            let parts = trimmed.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
-            guard parts.count >= 2 else { continue }
-            let md5 = parts[0]
-            let path = parts[1]
-            guard md5.count == 32 else { continue }
-            result[path] = md5
+            guard let output = try? adbService.shell(
+                command: cmd, adbPath: adbPath, serial: serial, timeout: 120
+            ) else { continue }
+            hashes.merge(SafePath.parseMD5Output(output)) { _, latest in latest }
         }
-        return result
+        return hashes
     }
 }

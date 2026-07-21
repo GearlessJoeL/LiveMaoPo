@@ -36,11 +36,18 @@ struct AppleLivePhotoMetadataWriter {
         ci.extendedLanguageTag = "und"
         export.metadata = [ci]
 
-        await export.export()
-
-        guard export.status == .completed else {
+        do {
+            if #available(macOS 15.0, *) {
+                try await export.export(to: tmpMOV, as: .mov)
+            } else {
+                await export.export()
+                guard export.status == .completed else {
+                    throw LivePhotoMOVError.videoWriteFailed(export.error)
+                }
+            }
+        } catch {
             try? FileManager.default.removeItem(at: tmpMOV)
-            throw LivePhotoMOVError.videoWriteFailed(export.error)
+            throw error
         }
 
         // Step 2: 添加 still-image-time 定时元数据轨道
@@ -63,7 +70,9 @@ struct AppleLivePhotoMetadataWriter {
         let videoTrack = try await getTrack(from: asset, mediaType: .video)
         let audioTrack = try? await getTrack(from: asset, mediaType: .audio)
 
-        let videoDesc = try await videoTrack.load(.formatDescriptions).first!
+        guard let videoDesc = try await videoTrack.load(.formatDescriptions).first else {
+            throw LivePhotoMOVError.noTrack(.video)
+        }
         let audioDesc: CMFormatDescription? = if let at = audioTrack {
             (try? await at.load(.formatDescriptions).first) ?? nil
         } else { nil }
@@ -102,17 +111,21 @@ struct AppleLivePhotoMetadataWriter {
             kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as String: kCMMetadataBaseDataType_SInt8 as String
         ]
         var fd: CMFormatDescription?
-        CMMetadataFormatDescriptionCreateWithMetadataSpecifications(
+        let formatStatus = CMMetadataFormatDescriptionCreateWithMetadataSpecifications(
             allocator: kCFAllocatorDefault, metadataType: kCMMetadataFormatType_Boxed,
             metadataSpecifications: [spec] as CFArray, formatDescriptionOut: &fd
         )
-        let mIn = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: fd!)
+        guard formatStatus == noErr, let fd else {
+            throw LivePhotoMOVError.cannotCreateMetadataFormat
+        }
+        let mIn = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: fd)
         mIn.expectsMediaDataInRealTime = false
         let adaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: mIn)
         writer.add(mIn)
 
-        reader.startReading()
-        writer.startWriting()
+        guard reader.startReading(), writer.startWriting() else {
+            throw LivePhotoMOVError.videoWriteFailed(writer.error ?? reader.error)
+        }
         writer.startSession(atSourceTime: .zero)
 
         // Still Image Time metadata
@@ -121,37 +134,47 @@ struct AppleLivePhotoMetadataWriter {
         si.value = NSNumber(value: -1)
         si.dataType = kCMMetadataBaseDataType_SInt8 as String
         let stillTime = CMTime(value: stillImageTimeUs, timescale: 1_000_000)
-        _ = adaptor.append(AVTimedMetadataGroup(items: [si], timeRange: CMTimeRange(start: stillTime, duration: .invalid)))
+        guard adaptor.append(AVTimedMetadataGroup(
+            items: [si],
+            timeRange: CMTimeRange(start: stillTime, duration: .invalid)
+        )) else {
+            throw LivePhotoMOVError.videoWriteFailed(writer.error)
+        }
         mIn.markAsFinished()
 
-        // 同步读写（避免 dispatch queue 竞态）
-        let readQueue = DispatchQueue(label: "lp.copy")
+        // Feed video and audio independently. The writer applies backpressure;
+        // temporarily not-ready inputs must be resumed instead of truncated.
         let doneGroup = DispatchGroup()
-
-        doneGroup.enter()
-        readQueue.async {
-            defer { doneGroup.leave() }
-            while vIn.isReadyForMoreMediaData || aIn?.isReadyForMoreMediaData == true {
-                var didWork = false
-                if vIn.isReadyForMoreMediaData, let s = vOut.copyNextSampleBuffer() {
-                    vIn.append(s); didWork = true
-                }
-                if aIn?.isReadyForMoreMediaData == true, let s = aOut?.copyNextSampleBuffer() {
-                    aIn?.append(s); didWork = true
-                }
-                if !didWork { break }
-            }
-            vIn.markAsFinished()
-            aIn?.markAsFinished()
+        let copyState = AssetCopyState()
+        AssetCopyLane(input: vIn, output: vOut, group: doneGroup, state: copyState)
+            .start(on: DispatchQueue(label: "lp.copy.video"))
+        if let aIn, let aOut {
+            AssetCopyLane(input: aIn, output: aOut, group: doneGroup, state: copyState)
+                .start(on: DispatchQueue(label: "lp.copy.audio"))
         }
 
-        doneGroup.wait()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            doneGroup.notify(queue: .global(qos: .userInitiated)) {
+                continuation.resume()
+            }
+        }
+
+        if let copyError = copyState.error {
+            reader.cancelReading()
+            writer.cancelWriting()
+            throw copyError
+        }
+        guard reader.status == .completed else {
+            writer.cancelWriting()
+            throw LivePhotoMOVError.videoWriteFailed(reader.error)
+        }
 
         // 等待写入完成
+        let writerBox = UncheckedSendableBox(writer)
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            writer.finishWriting {
-                if writer.status == .completed { c.resume() }
-                else { c.resume(throwing: LivePhotoMOVError.videoWriteFailed(writer.error)) }
+            writerBox.value.finishWriting {
+                if writerBox.value.status == .completed { c.resume() }
+                else { c.resume(throwing: LivePhotoMOVError.videoWriteFailed(writerBox.value.error)) }
             }
         }
     }
@@ -161,6 +184,75 @@ struct AppleLivePhotoMetadataWriter {
         guard let track = tracks.first else { throw LivePhotoMOVError.noTrack(mediaType) }
         return track
     }
+}
+
+// MARK: - Backpressure-aware media copying
+
+private final class AssetCopyState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedError: Error?
+
+    var error: Error? { lock.withLock { storedError } }
+
+    func record(_ error: Error) {
+        lock.withLock {
+            if storedError == nil { storedError = error }
+        }
+    }
+}
+
+private final class AssetCopyLane: @unchecked Sendable {
+    private let input: AVAssetWriterInput
+    private let output: AVAssetReaderOutput
+    private let group: DispatchGroup
+    private let state: AssetCopyState
+    private let finishLock = NSLock()
+    private var didFinish = false
+
+    init(
+        input: AVAssetWriterInput,
+        output: AVAssetReaderOutput,
+        group: DispatchGroup,
+        state: AssetCopyState
+    ) {
+        self.input = input
+        self.output = output
+        self.group = group
+        self.state = state
+    }
+
+    func start(on queue: DispatchQueue) {
+        group.enter()
+        input.requestMediaDataWhenReady(on: queue) { [self] in
+            while input.isReadyForMoreMediaData {
+                guard let sample = output.copyNextSampleBuffer() else {
+                    finish()
+                    return
+                }
+                guard input.append(sample) else {
+                    finish(error: LivePhotoMOVError.videoWriteFailed(nil))
+                    return
+                }
+            }
+        }
+    }
+
+    private func finish(error: Error? = nil) {
+        let shouldFinish = finishLock.withLock {
+            guard !didFinish else { return false }
+            didFinish = true
+            return true
+        }
+        guard shouldFinish else { return }
+        if let error { state.record(error) }
+        input.markAsFinished()
+        group.leave()
+    }
+}
+
+private final class UncheckedSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+    init(_ value: Value) { self.value = value }
 }
 
 // MARK: - Error

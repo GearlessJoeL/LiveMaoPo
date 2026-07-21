@@ -10,15 +10,15 @@ struct ImportCompleteView: View {
             Spacer()
 
             // 成功图标
-            Image(systemName: importVM.failedItems.isEmpty
+            Image(systemName: importVM.isCancelled ? "xmark.circle.fill" : importVM.failedItems.isEmpty
                   ? "checkmark.circle.fill"
                   : "checkmark.circle.badge.xmark")
                 .font(.system(size: 64))
-                .foregroundStyle(importVM.failedItems.isEmpty ? .green : .orange)
+                .foregroundStyle(importVM.isCancelled ? Color.gray : importVM.failedItems.isEmpty ? Color.green : Color.orange)
 
             // 摘要
             VStack(spacing: 8) {
-                Text(importVM.failedItems.isEmpty ? "导入完成！" : "导入完成（有部分失败）")
+                Text(importVM.isCancelled ? "导入已取消" : importVM.failedItems.isEmpty ? "导入完成！" : "导入完成（有部分失败）")
                     .font(.title2)
                     .fontWeight(.bold)
 

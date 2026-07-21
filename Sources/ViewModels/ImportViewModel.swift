@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import Photos
+#if canImport(SafetyCore)
+import SafetyCore
+#endif
 
 // MARK: - 导入 ViewModel
 
@@ -13,6 +16,7 @@ struct ImportErrorRecord: Identifiable {
 }
 
 @Observable
+@MainActor
 final class ImportViewModel {
     var isImporting: Bool = false
     var isCancelled: Bool = false
@@ -40,6 +44,7 @@ final class ImportViewModel {
         case converting
         case importing
         case completed
+        case cancelled
     }
 
     /// 开始导入管线
@@ -77,7 +82,7 @@ final class ImportViewModel {
             guard !isCancelled else { break }
 
             let progress = Double(index) / Double(totalCount)
-            await updateProgress(progress, itemName: item.fileName, phase: .transferring)
+            updateProgress(progress, itemName: item.fileName, phase: .transferring)
 
             do {
                 // Step 1: 获取本地文件（优先用缩略图阶段缓存的文件）
@@ -86,7 +91,7 @@ final class ImportViewModel {
                    FileManager.default.fileExists(atPath: cached.path) {
                     localURL = cached
                 } else {
-                    await updateProgress(progress, itemName: item.fileName, phase: .transferring)
+                    updateProgress(progress, itemName: item.fileName, phase: .transferring)
                     localURL = try await transferService.transferPhoto(
                         phonePath: item.phonePath,
                         to: sessionDir,
@@ -96,40 +101,41 @@ final class ImportViewModel {
                 }
 
                 // Step 2: 检测是否为 Live Photo
-                await updateProgress(progress, itemName: item.fileName, phase: .detecting)
+                updateProgress(progress, itemName: item.fileName, phase: .detecting)
                 let classification = try detector.classify(fileAt: localURL)
 
                 switch classification {
                 case .regularPhoto:
-                    await updateProgress(progress, itemName: item.fileName, phase: .importing)
+                    updateProgress(progress, itemName: item.fileName, phase: .importing)
                     try await importService.importPhoto(fileURL: localURL)
                     successfulCount += 1
                     successfullyImportedPaths.insert(item.phonePath)
 
                 case .oppoLivePhoto:
-                    // 如果有静态图副本，先删除再导入（静态→Live Photo 升级）
-                    if let staticID = item.staticDuplicateInPhotosID {
-                        await updateProgress(progress, itemName: item.fileName, phase: .preparing)
-                        do {
-                            try await importService.deletePhoto(photosAppID: staticID)
-                            print("🔄 [升级] 已删除静态版，准备导入 Live Photo: \(item.fileName)")
-                        } catch {
-                            print("⚠️ [升级] 删除静态版失败，仍继续导入: \(error.localizedDescription)")
-                        }
-                    }
-
-                    await updateProgress(progress, itemName: item.fileName, phase: .converting)
+                    updateProgress(progress, itemName: item.fileName, phase: .converting)
                     let convertDir = sessionDir
                         .appendingPathComponent("converted")
-                        .appendingPathComponent(item.fileName.replacingOccurrences(of: ".jpg", with: ""))
+                        .appendingPathComponent(SafePath.safeComponent(item.fileName))
 
                     do {
                         let pair = try await converter.convert(sourceURL: localURL, outputDirectory: convertDir)
-                        await updateProgress(progress, itemName: item.fileName, phase: .importing)
+                        updateProgress(progress, itemName: item.fileName, phase: .importing)
                         try await importService.importLivePhoto(
                             stillImageURL: pair.stillImageURL,
                             videoURL: pair.videoURL
                         )
+                        // Preserve user data: only remove the old static asset after the
+                        // replacement Live Photo is durably present in Photos.
+                        if let staticID = item.staticDuplicateInPhotosID {
+                            updateProgress(progress, itemName: item.fileName, phase: .preparing)
+                            do {
+                                try await importService.deletePhoto(photosAppID: staticID)
+                                print("🔄 [升级] Live Photo 导入成功后已删除静态版: \(item.fileName)")
+                            } catch {
+                                // A duplicate is safer than losing the original asset.
+                                print("⚠️ [升级] 静态版删除失败，已保留两份: \(error.localizedDescription)")
+                            }
+                        }
                         successfulCount += 1
                         successfulLivePhotoCount += 1
                         successfullyImportedPaths.insert(item.phonePath)
@@ -153,7 +159,7 @@ final class ImportViewModel {
             completedCount = index + 1
         }
 
-        await updateProgress(1.0, itemName: "", phase: .completed)
+        updateProgress(1.0, itemName: "", phase: isCancelled ? .cancelled : .completed)
         print("📊 [导入] 完成: 成功 \(successfulCount) 张 (Live \(successfulLivePhotoCount)), 失败 \(failedItems.count) 张")
         for err in failedItems {
             print("   ❌ \(err.photoName): \(err.message)")
@@ -172,11 +178,10 @@ final class ImportViewModel {
     /// 取消导入
     func cancelImport() {
         isCancelled = true
-        isImporting = false
+        phaseText = "正在取消…"
     }
 
     /// 更新进度
-    @MainActor
     private func updateProgress(_ progress: Double, itemName: String, phase: Phase) {
         overallProgress = progress
         currentItemName = itemName
@@ -194,6 +199,8 @@ final class ImportViewModel {
             phaseText = "正在导入相册..."
         case .completed:
             phaseText = "导入完成"
+        case .cancelled:
+            phaseText = "已取消"
         }
     }
 }

@@ -41,7 +41,14 @@ struct RootView: View {
             let upgrade = photoListVM.photos.filter { $0.isSelected && $0.staticDuplicateInPhotosID != nil }.count
             Text(upgradeMessage(selectedCount: photoListVM.selectedCount, live: live, upgrade: upgrade))
         }
-        .task { deviceVM.startPolling() }
+        .task {
+            deviceVM.customADBPath = preferences.adbCustomPath
+            deviceVM.startPolling()
+        }
+        .onChange(of: preferences.adbCustomPath) { _, newValue in
+            deviceVM.customADBPath = newValue
+            Task { await deviceVM.refreshDevices() }
+        }
     }
 
     // MARK: - 顶部控制栏
@@ -283,6 +290,7 @@ struct RootView: View {
     private func startImport() {
         let sessionDir = FileManager.createSessionTempDirectory()
         let selectedItems = photoListVM.selectedPhotos
+        let shouldKeepTempFiles = preferences.keepTempFiles
 
         Task {
             await importVM.startImport(
@@ -291,7 +299,10 @@ struct RootView: View {
                 serial: deviceVM.selectedDevice?.serial ?? "",
                 sessionDir: sessionDir
             )
-            await MainActor.run { showCompletionSheet = true }
+            if !shouldKeepTempFiles {
+                FileManager.cleanupSessionDirectory(sessionDir)
+            }
+            showCompletionSheet = true
         }
     }
 

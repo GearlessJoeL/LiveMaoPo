@@ -1,7 +1,7 @@
 import Foundation
 
 /// ADB 设备信息
-struct DeviceInfo: Identifiable, Hashable {
+struct DeviceInfo: Identifiable, Hashable, Sendable {
     var id: String { serial }
 
     /// 设备序列号
@@ -45,7 +45,7 @@ struct DeviceInfo: Identifiable, Hashable {
 }
 
 /// 设备连接状态
-enum DeviceStatus {
+enum DeviceStatus: Sendable {
     case connected
     case unauthorized
     case offline

@@ -1,9 +1,12 @@
 import Foundation
+#if canImport(SafetyCore)
+import SafetyCore
+#endif
 
 // MARK: - 照片传输服务
 
 /// 通过 ADB 将照片从手机传输到 Mac 本地
-final class PhotoTransferService {
+final class PhotoTransferService: @unchecked Sendable {
     private let adbService = ADBService.shared
 
     /// 传输单张照片
@@ -16,14 +19,20 @@ final class PhotoTransferService {
         progressHandler: ((Double) -> Void)? = nil
     ) async throws -> URL {
         let fileName = URL(fileURLWithPath: phonePath).lastPathComponent
-        let localURL = directory.appendingPathComponent(fileName)
+        let localURL = directory.appendingPathComponent(SafePath.cacheFileName(for: phonePath))
+
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         // 使用 adb pull 传输
-        let result = try Process.execute(
-            executableURL: URL(fileURLWithPath: adbPath),
-            arguments: ["-s", serial, "pull", phonePath, localURL.path],
-            timeout: 120
-        )
+        let result = try await Task.detached {
+            try ADBFilePuller.pull(
+                phonePath: phonePath,
+                localURL: localURL,
+                adbPath: adbPath,
+                serial: serial,
+                timeout: 120
+            )
+        }.value
 
         if result.exitCode != 0 {
             let errorMsg = result.stderr.trimmingCharacters(in: .whitespaces)

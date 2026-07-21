@@ -24,7 +24,7 @@ struct OPPOLivePhotoXMPInfo {
 /// 1. 快速检测: 扫描前 128KB 查找 oplus_8388608 标记
 /// 2. XMP 解析: 提取 XMP 数据包验证 GCamera:MotionPhoto=1
 /// 3. 二进制扫描: 查找 FFD9 之后的 ftypmp42 标记
-final class LivePhotoDetector {
+final class LivePhotoDetector: @unchecked Sendable {
 
     /// 快速检测的文件头读取大小 (前 128KB 足够包含 XMP 数据)
     private static let quickScanSize = 128 * 1024

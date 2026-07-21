@@ -1,11 +1,14 @@
 import Foundation
 import Photos
 import CryptoKit
+#if canImport(SafetyCore)
+import SafetyCore
+#endif
 
 // MARK: - Photos.app 导入服务
 // 普通照片用 AppleScript（最可靠），Live Photo 必须用 PhotoKit（唯一支持 pairedVideo 的方式）
 
-final class PhotosLibraryImportService {
+final class PhotosLibraryImportService: @unchecked Sendable {
 
     /// 检查 Photos 是否可用
     func requestAuthorization() async -> Bool {
@@ -21,15 +24,18 @@ final class PhotosLibraryImportService {
             throw ImportError.importFailed("文件不可读")
         }
 
-        let posixPath = fileURL.path.replacingOccurrences(of: "\"", with: "\\\"")
-        let script = "tell application \"Photos\" to import POSIX file \"\(posixPath)\""
+        let script = """
+        on run argv
+            tell application "Photos" to import POSIX file (item 1 of argv)
+        end run
+        """
 
         print("📥 [AppleScript] \(fileURL.lastPathComponent)")
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             let task = Process()
             task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            task.arguments = ["-e", script]
+            task.arguments = ["-e", script, "--", fileURL.path]
             let errPipe = Pipe()
             task.standardOutput = Pipe()
             task.standardError = errPipe
@@ -83,51 +89,55 @@ final class PhotosLibraryImportService {
 
     func fetchExistingPhotos(sinceDate: Date) async -> [ExistingPhotoInfo] {
         var photos: [ExistingPhotoInfo] = []
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
+        let ageSeconds = max(0, Int(Date().timeIntervalSince(sinceDate)))
 
         let script = """
-        tell application "Photos"
-            set result to ""
-            try
-                set recent to every media item whose date >= date "\(df.string(from: sinceDate))"
-                repeat with p in recent
-                    try
-                        set fname to filename of p
-                        set fsize to (size of p) as text
-                        set pid to id of p as text
-                        set d to date of p
-                        set dateStr to (year of d as text) & "-" & ¬
-                            (month of d as integer as text) & "-" & ¬
-                            (day of d as text) & " " & ¬
-                            (time string of d)
-                        set result to result & fname & "|" & fsize & "|" & dateStr & "|" & pid & linefeed
-                    end try
-                end repeat
-            end try
-            return result
-        end tell
+        on run argv
+            set cutoffDate to (current date) - ((item 1 of argv) as integer)
+            set fieldSeparator to character id 31
+            tell application "Photos"
+                set result to ""
+                try
+                    set recent to every media item whose date >= cutoffDate
+                    repeat with p in recent
+                        try
+                            set fname to filename of p
+                            set fsize to (size of p) as text
+                            set pid to id of p as text
+                            set d to date of p
+                            set dateStr to (year of d as text) & "-" & ¬
+                                (month of d as integer as text) & "-" & ¬
+                                (day of d as text) & " " & ¬
+                                (hours of d as text) & ":" & ¬
+                                (minutes of d as text) & ":" & ¬
+                                (seconds of d as text)
+                            set result to result & fname & fieldSeparator & fsize & fieldSeparator & dateStr & fieldSeparator & pid & linefeed
+                        end try
+                    end repeat
+                end try
+                return result
+            end tell
+        end run
         """
 
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        task.arguments = ["-e", script]
-        let outPipe = Pipe()
-        task.standardOutput = outPipe
-        task.standardError = Pipe()
-
         do {
-            try task.run()
-            task.waitUntilExit()
-            let data = try outPipe.fileHandleForReading.readToEnd() ?? Data()
+            let result = try Process.execute(
+                executableURL: URL(fileURLWithPath: "/usr/bin/osascript"),
+                arguments: ["-e", script, "--", String(ageSeconds)],
+                timeout: 120
+            )
+            guard result.exitCode == 0 else {
+                print("⚠️ 去重查询失败: \(result.stderr)")
+                return []
+            }
             let dateParser = DateFormatter()
             dateParser.dateFormat = "yyyy-MM-dd HH:mm:ss"
             dateParser.locale = Locale(identifier: "en_US_POSIX")
 
-            for line in String(data: data, encoding: .utf8)?.components(separatedBy: .newlines) ?? [] {
+            for line in result.stdout.components(separatedBy: .newlines) {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 guard !trimmed.isEmpty else { continue }
-                let parts = trimmed.components(separatedBy: "|")
+                let parts = trimmed.components(separatedBy: "\u{1F}")
                 guard parts.count >= 4 else { continue }
                 let fileName = parts[0]
                 let fileSize = Int64(parts[1]) ?? 0
@@ -150,21 +160,33 @@ final class PhotosLibraryImportService {
 
     /// 从 Photos.app 导出指定照片到临时目录，计算其 MD5
     func exportAndComputeMD5(photosAppID: String, fileName: String, tempDir: URL) async -> String? {
-        let exportPath = tempDir.appendingPathComponent("md5_\(fileName)").path
-            .replacingOccurrences(of: "\"", with: "\\\"")
+        let exportDirectory = tempDir.appendingPathComponent(
+            "md5_\(SafePath.cacheFileName(for: photosAppID + ":" + fileName))",
+            isDirectory: true
+        )
+        do {
+            try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+        } catch {
+            return nil
+        }
+        defer { try? FileManager.default.removeItem(at: exportDirectory) }
 
         let script = """
-        tell application "Photos"
-            try
-                set targetItem to media item id "\(photosAppID)"
-                export {targetItem} to POSIX file "\(exportPath)"
-            end try
-        end tell
+        on run argv
+            set photoID to item 1 of argv
+            set destinationPath to item 2 of argv
+            tell application "Photos"
+                try
+                    set targetItem to media item id photoID
+                    export {targetItem} to POSIX file destinationPath
+                end try
+            end tell
+        end run
         """
 
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        task.arguments = ["-e", script]
+        task.arguments = ["-e", script, "--", photosAppID, exportDirectory.path]
         task.standardOutput = Pipe()
         let errPipe = Pipe()
         task.standardError = errPipe
@@ -174,20 +196,30 @@ final class PhotosLibraryImportService {
             task.waitUntilExit()
 
             guard task.terminationStatus == 0,
-                  FileManager.default.fileExists(atPath: exportPath) else {
+                  let exportedURL = try FileManager.default.contentsOfDirectory(
+                    at: exportDirectory,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                  ).first(where: { url in
+                      (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                  }) else {
                 return nil
             }
 
-            let data = try Data(contentsOf: URL(fileURLWithPath: exportPath))
-            let md5 = Insecure.MD5.hash(data: data).map { String(format: "%02x", $0) }.joined()
-
-            // 清理临时文件
-            try? FileManager.default.removeItem(atPath: exportPath)
-
-            return md5
+            return try Self.computeMD5(fileURL: exportedURL)
         } catch {
             return nil
         }
+    }
+
+    private static func computeMD5(fileURL: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var hasher = Insecure.MD5()
+        while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     /// 批量 MD5 验证：对候选重复照片做手机端 MD5 ↔ Photos.app 端 MD5 比对
@@ -257,7 +289,7 @@ final class PhotosLibraryImportService {
 // MARK: - 模型
 
 /// Photos.app 中已有的照片信息（用于多维度去重比对）
-struct ExistingPhotoInfo: Hashable {
+struct ExistingPhotoInfo: Hashable, Sendable {
     let fileName: String
     let fileSize: Int64           // 0 表示未知
     let modificationDate: Date?   // nil 表示未知

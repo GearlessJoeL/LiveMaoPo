@@ -3,7 +3,7 @@ import Foundation
 // MARK: - ADB 服务
 
 /// ADB 服务：负责 ADB 二进制定位、服务管理、设备发现和命令执行
-final class ADBService {
+final class ADBService: @unchecked Sendable {
     static let shared = ADBService()
 
     private init() {}

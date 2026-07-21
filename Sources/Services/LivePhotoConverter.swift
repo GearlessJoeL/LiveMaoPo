@@ -4,7 +4,7 @@ import AVFoundation
 // MARK: - Live Photo 转换器
 
 /// 将 OPPO Live Photo（单文件 JPEG 内嵌 MP4）转换为 Apple Live Photo 配对
-final class LivePhotoConverter {
+final class LivePhotoConverter: @unchecked Sendable {
     private let makerNoteWriter = AppleMakerNoteWriter()
     private let metadataWriter = AppleLivePhotoMetadataWriter()
 
@@ -24,14 +24,15 @@ final class LivePhotoConverter {
         // MotionPhoto 紧贴文件末尾：videoOffset = fileSize - motionPhotoLength
         let containerItems = XMPParser.parseContainerItems(from: xmp)
         guard let motionItem = containerItems.first(where: { $0.semantic == "MotionPhoto" }),
-              motionItem.length > 1024 else {
+              motionItem.length > 1024,
+              motionItem.length <= fileSize else {
             throw ConverterError.noVideoFound
         }
 
         let motionPhotoLength = motionItem.length
         let videoOffset = fileSize - motionPhotoLength
 
-        guard videoOffset > 0, videoOffset < fileSize else {
+        guard videoOffset > 2, videoOffset < fileSize else {
             throw ConverterError.invalidVideoOffset
         }
 
@@ -42,12 +43,24 @@ final class LivePhotoConverter {
         let gainMapLength = containerItems.first(where: { $0.semantic == "GainMap" })?.length ?? 0
 
         // JPEG 结束位置 = videoOffset - gainMapLength（GainMap 在视频前面）
+        guard gainMapLength >= 0, gainMapLength < videoOffset else {
+            throw ConverterError.invalidVideoOffset
+        }
         let jpegEnd = videoOffset - gainMapLength
+        guard jpegEnd > 2, jpegEnd <= fileSize else {
+            throw ConverterError.invalidVideoOffset
+        }
         let jpegData = fileData.prefix(jpegEnd)
 
         // 提取 MP4 视频
         let endPos = min(videoOffset + motionPhotoLength, fileSize)
         let mp4Data = fileData.subdata(in: videoOffset..<endPos)
+
+        guard jpegData.starts(with: [0xFF, 0xD8]),
+              mp4Data.count >= 12,
+              String(data: mp4Data.subdata(in: 4..<8), encoding: .ascii) == "ftyp" else {
+            throw ConverterError.extractionFailed("容器边界或媒体签名无效")
+        }
 
         print("📐 视频偏移: \(videoOffset), 长度: \(mp4Data.count), JPEG结束: \(jpegEnd)")
 

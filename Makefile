@@ -26,6 +26,8 @@ $(APP_BUNDLE): $(SRC) Info.plist PkgInfo Makefile
 	@xattr -cr "$(APP_BUNDLE)" 2>/dev/null || true
 	@# 设置可执行权限
 	@chmod +x "$(EXEC_DIR)/$(EXEC_NAME)"
+	@# 资源复制完成后对整个 bundle 做 ad-hoc 签名，保证资源封印有效
+	@codesign --force --deep --sign - "$(APP_BUNDLE)"
 	@echo ""
 	@echo "✅ 编译完成！"
 	@echo "📦 应用位置: $(PWD)/$(APP_BUNDLE)"
