@@ -1,0 +1,85 @@
+import Foundation
+import Observation
+
+// MARK: - 设备 ViewModel
+
+@Observable
+final class DeviceViewModel {
+    var adbPath: String = ""
+    var adbStatus: ADBStatus = .locating
+    var devices: [DeviceInfo] = []
+    var selectedDevice: DeviceInfo?
+    var errorMessage: String?
+
+    private let adbService = ADBService.shared
+
+    enum ADBStatus {
+        case locating
+        case ready
+        case error
+    }
+
+    /// 是否有 OPPO 设备连接
+    var hasOPPODevice: Bool {
+        devices.contains { $0.isOPPO && $0.status == .connected }
+    }
+
+    /// 是否有任何已连接的设备
+    var hasAnyDevice: Bool {
+        devices.contains { $0.status == .connected }
+    }
+
+    /// 刷新设备列表
+    func refreshDevices() async {
+        adbStatus = .locating
+        errorMessage = nil
+
+        do {
+            // 定位 ADB
+            adbPath = try adbService.locateADB(customPath: nil)
+
+            // 启动 ADB 服务
+            try adbService.startServer(adbPath: adbPath)
+
+            // 列出设备
+            devices = try adbService.listDevices(adbPath: adbPath)
+
+            if devices.isEmpty {
+                errorMessage = "未检测到已连接的设备"
+                adbStatus = .error
+            } else {
+                // 自动选择第一个 OPPO 或已连接设备
+                selectedDevice = devices.first { $0.isOPPO && $0.status == .connected }
+                    ?? devices.first { $0.status == .connected }
+
+                adbStatus = .ready
+            }
+        } catch let error as ADBError {
+            errorMessage = error.localizedDescription
+            adbStatus = .error
+        } catch {
+            errorMessage = error.localizedDescription
+            adbStatus = .error
+        }
+    }
+
+    /// 手动选择设备
+    func selectDevice(_ device: DeviceInfo) {
+        selectedDevice = device
+    }
+
+    /// 状态文本
+    var statusText: String {
+        switch adbStatus {
+        case .locating:
+            return "正在查找 ADB..."
+        case .ready:
+            if let device = selectedDevice {
+                return "已连接: \(device.displayName)"
+            }
+            return "设备就绪"
+        case .error:
+            return errorMessage ?? "连接错误"
+        }
+    }
+}

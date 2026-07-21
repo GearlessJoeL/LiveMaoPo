@@ -1,0 +1,29 @@
+# Build artifacts
+.build/
+DerivedData/
+
+# App bundles
+*.app/
+
+# macOS
+.DS_Store
+.DS_Store?
+
+# Xcode
+*.xcuserdata/
+*.xcworkspace/
+xcuserdata/
+*.xcodeproj/
+*.xcworkspace/
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# Temporary files
+*.swp
+*.swo
+*~
+
+# Plans directory (keep plans themselves but not tmp)
+plans/.DS_Store

@@ -1,0 +1,202 @@
+import Foundation
+import AppKit
+
+// MARK: - 照片发现服务
+
+/// 扫描手机 DCIM 目录，枚举近期照片，下载完整文件并生成缩略图
+final class PhotoDiscoveryService {
+    private let adbService = ADBService.shared
+
+    // MARK: - 扫描入口
+
+    /// 扫描手机上的照片元数据（仅文件名、大小、日期，不下载内容）
+    func scanPhotos(
+        days: Int,
+        directories: [String],
+        adbPath: String,
+        serial: String,
+        progressHandler: ((Int, Int, String) -> Void)? = nil
+    ) async throws -> [PhotoItem] {
+        var allPhotos: [PhotoItem] = []
+
+        for directory in directories {
+            progressHandler?(allPhotos.count, allPhotos.count, "正在扫描 \(directory)...")
+            if let photos = try? await scanDirectory(
+                directory: directory, days: days, adbPath: adbPath, serial: serial
+            ) {
+                allPhotos.append(contentsOf: photos)
+            }
+            // 目录不存在或其他错误：静默跳过，继续下一个目录
+        }
+
+        allPhotos.sort { $0.modificationDate > $1.modificationDate }
+        return allPhotos
+    }
+
+    // MARK: - 单文件下载 + 缩略图生成（静态方法，Task.detached 安全）
+    //   返回 (缩略图PNG, 本地缓存路径, 是否为LivePhoto)
+
+    struct ThumbnailResult {
+        let pngData: Data?
+        let cachedFileURL: URL?
+        let isLivePhoto: Bool
+    }
+
+    static func downloadAndMakeThumbnail(
+        phonePath: String,
+        cacheDir: URL,
+        adbPath: String,
+        serial: String
+    ) async -> ThumbnailResult {
+        let fileName = URL(fileURLWithPath: phonePath).lastPathComponent
+        let localURL = cacheDir.appendingPathComponent(fileName)
+
+        // 避免重复下载
+        if FileManager.default.fileExists(atPath: localURL.path),
+           let attrs = try? FileManager.default.attributesOfItem(atPath: localURL.path),
+           (attrs[.size] as? Int64 ?? 0) > 0 {
+            return makeResult(from: localURL)
+        }
+
+        // adb pull 全量文件
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: adbPath)
+        process.arguments = ["-s", serial, "pull", phonePath, localURL.path]
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+
+        do {
+            try process.run()
+            process.waitUntilExit()
+
+            guard process.terminationStatus == 0,
+                  FileManager.default.fileExists(atPath: localURL.path) else {
+                return ThumbnailResult(pngData: nil, cachedFileURL: nil, isLivePhoto: false)
+            }
+        } catch {
+            return ThumbnailResult(pngData: nil, cachedFileURL: nil, isLivePhoto: false)
+        }
+
+        return makeResult(from: localURL)
+    }
+
+    /// 从本地文件生成缩略图 + Live Photo 检测
+    private static func makeResult(from localURL: URL) -> ThumbnailResult {
+        // Live Photo 检测（读前 128KB 即可）
+        let isLive: Bool = {
+            guard let handle = try? FileHandle(forReadingFrom: localURL),
+                  let head = try? handle.read(upToCount: 131072) else { return false }
+            try? handle.close()
+            return BinaryDataScanner.containsOPPOMarker(in: head)
+                || BinaryDataScanner.containsOPPOXMPNamespace(in: head)
+        }()
+
+        // 缩略图（从完整文件解码，保证正确）
+        let png = makeThumbnailPNG(from: localURL, maxPixel: 300)
+
+        return ThumbnailResult(pngData: png, cachedFileURL: localURL, isLivePhoto: isLive)
+    }
+
+    /// 从完整 JPEG/HEIC 文件生成 300px 缩略图 PNG
+    private static func makeThumbnailPNG(from fileURL: URL, maxPixel: CGFloat) -> Data? {
+        guard let image = NSImage(contentsOf: fileURL),
+              image.size.width > 0, image.size.height > 0 else {
+            return nil
+        }
+
+        let w = image.size.width
+        let h = image.size.height
+        let scale = min(maxPixel / w, maxPixel / h)
+        let tw = w * scale
+        let th = h * scale
+
+        let thumb = NSImage(size: NSSize(width: tw, height: th))
+        thumb.lockFocus()
+        image.draw(in: NSRect(x: 0, y: 0, width: tw, height: th),
+                   from: .zero, operation: .copy, fraction: 1.0)
+        thumb.unlockFocus()
+
+        guard let tiff = thumb.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.6]) else {
+            return nil
+        }
+        return jpeg
+    }
+
+    // MARK: - 单目录扫描
+
+    private func scanDirectory(
+        directory: String,
+        days: Int,
+        adbPath: String,
+        serial: String
+    ) async throws -> [PhotoItem] {
+        let findCommand = """
+            find \(directory) -maxdepth 1 -type f -mtime -\(days) \
+            \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \
+               -o -iname '*.heic' -o -iname '*.dng' \\) \
+            2>/dev/null | grep -vi 'trash' | grep -v '/\\.'
+            """
+
+        let output: String
+        do {
+            output = try adbService.shell(
+                command: findCommand, adbPath: adbPath, serial: serial, timeout: 120
+            )
+        } catch {
+            output = try await scanWithLS(directory: directory, days: days, adbPath: adbPath, serial: serial)
+        }
+
+        let filePaths = output
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { line in
+                guard !line.isEmpty else { return false }
+                let lower = line.lowercased()
+                guard lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")
+                    || lower.hasSuffix(".png") || lower.hasSuffix(".heic")
+                    || lower.hasSuffix(".dng") else { return false }
+                guard !lower.contains("no such file"),
+                      !lower.contains("permission denied"),
+                      !lower.contains("trash"),
+                      !lower.contains("recycle") else { return false }
+                let name = URL(fileURLWithPath: line).lastPathComponent
+                guard !name.hasPrefix(".") else { return false }
+                return true
+            }
+
+        guard !filePaths.isEmpty else { return [] }
+        return try await getFileMetadata(filePaths: filePaths, adbPath: adbPath, serial: serial)
+    }
+
+    private func scanWithLS(directory: String, days: Int, adbPath: String, serial: String) async throws -> String {
+        return try adbService.shell(
+            command: "ls -1 \(directory)/*.jpg \(directory)/*.jpeg \(directory)/*.png \(directory)/*.heic 2>/dev/null | grep -vi trash",
+            adbPath: adbPath, serial: serial, timeout: 60
+        )
+    }
+
+    private func getFileMetadata(filePaths: [String], adbPath: String, serial: String) async throws -> [PhotoItem] {
+        let pathsEscaped = filePaths.map { "\"\($0)\"" }.joined(separator: " ")
+        let cmd = "for f in \(pathsEscaped); do [ -f \"$f\" ] && stat -c '%s|%Y|%n' \"$f\" 2>/dev/null; done"
+        let output = try adbService.shell(command: cmd, adbPath: adbPath, serial: serial, timeout: 60)
+
+        var photos: [PhotoItem] = []
+        for line in output.components(separatedBy: .newlines).map({ $0.trimmingCharacters(in: .whitespaces) }) {
+            guard !line.isEmpty else { continue }
+            let parts = line.components(separatedBy: "|")
+            guard parts.count >= 3,
+                  let fileSize = Int64(parts[0]),
+                  let timestamp = TimeInterval(parts[1]) else { continue }
+            let path = parts[2]
+            let name = URL(fileURLWithPath: path).lastPathComponent.lowercased()
+            if name.contains("trash") || name.hasPrefix(".") || name.contains("recycle") { continue }
+            photos.append(PhotoItem(
+                phonePath: path, fileSize: fileSize,
+                modificationDate: Date(timeIntervalSince1970: timestamp)
+            ))
+        }
+        return photos
+    }
+}

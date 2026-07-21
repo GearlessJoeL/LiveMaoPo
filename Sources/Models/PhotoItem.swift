@@ -1,0 +1,93 @@
+import Foundation
+
+/// 照片元数据模型
+struct PhotoItem: Identifiable, Hashable {
+    /// 手机上的绝对路径，作为唯一 ID
+    var id: String { phonePath }
+
+    /// 手机上的完整路径
+    let phonePath: String
+
+    /// 文件名
+    var fileName: String {
+        URL(fileURLWithPath: phonePath).lastPathComponent
+    }
+
+    /// 文件大小（字节）
+    let fileSize: Int64
+
+    /// 修改日期
+    let modificationDate: Date
+
+    /// 是否为 OPPO 实况照片（检测后设置）
+    var isLivePhoto: Bool = false
+
+    /// 缩略图数据（从手机拉取的文件头部，用于预览 + Live Photo 检测）
+    var thumbnailData: Data?
+
+    /// 是否已经存在于 Mac 相册中
+    var isAlreadyImported: Bool = false
+
+    /// 用户是否选中导入（已导入的默认不选）
+    var isSelected: Bool = true
+
+    /// 用户标记为"永不导入"
+    var isExcluded: Bool = false
+
+    /// 检测状态
+    var detectionStatus: DetectionStatus = .pending
+
+    /// 传输到本地的缓存文件路径（缩略图加载时已下载）
+    var localCacheURL: URL?
+
+    /// 实况照片转换后的静态图路径
+    var convertedStillURL: URL?
+
+    /// 实况照片转换后的视频路径
+    var convertedVideoURL: URL?
+
+    /// 导入状态
+    var importStatus: ImportItemStatus = .pending
+
+    /// 格式化文件大小
+    var formattedSize: String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: fileSize)
+    }
+
+    /// 格式化日期
+    var formattedDate: String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        formatter.locale = Locale(identifier: "zh-Hans")
+        return formatter.string(from: modificationDate)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(phonePath)
+    }
+
+    static func == (lhs: PhotoItem, rhs: PhotoItem) -> Bool {
+        lhs.phonePath == rhs.phonePath
+    }
+}
+
+/// 检测状态
+enum DetectionStatus {
+    case pending
+    case detecting
+    case detected
+    case failed(String)
+}
+
+/// 导入项目状态
+enum ImportItemStatus {
+    case pending
+    case transferring
+    case converting
+    case importing
+    case completed
+    case failed(String)
+}
