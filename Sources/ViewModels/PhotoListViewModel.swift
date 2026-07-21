@@ -300,9 +300,13 @@ final class PhotoListViewModel {
 
     // MARK: - 文件下载 + 缩略图生成（逐张流式更新 UI）
 
-    /// 每张下载完成立刻刷新对应缩略图
+    /// 为待导入照片下载文件并生成缩略图（已导入和已排除的跳过，节省时间）
     private func loadFullFilesAndThumbnails(adbPath: String, serial: String) async {
-        let total = photos.count
+        // 只下载待导入照片的缩略图
+        let pendingIndices = photos.indices.filter {
+            !photos[$0].isAlreadyImported && !photos[$0].isExcluded
+        }
+        let total = pendingIndices.count
         guard total > 0 else { return }
 
         isThumbLoading = true
@@ -311,12 +315,13 @@ final class PhotoListViewModel {
 
         let cacheDir = fileCacheDir
 
-        // 逐张下载，每完成一张立刻更新 UI，呈现流式加载效果
-        for batchStart in stride(from: 0, to: total, by: 1) {
-            let batchEnd = min(batchStart + 1, total)
+        // 每批 5 张并行下载（平衡速度和连接压力），每完成一张立刻刷新 UI
+        for batchStart in stride(from: 0, to: total, by: 5) {
+            let batchEnd = min(batchStart + 5, total)
+            let batchIndices = Array(pendingIndices[batchStart..<batchEnd])
 
             await withTaskGroup(of: (Int, PhotoDiscoveryService.ThumbnailResult).self) { group in
-                for idx in batchStart..<batchEnd {
+                for idx in batchIndices {
                     let path = photos[idx].phonePath
                     group.addTask {
                         let r = await PhotoDiscoveryService.downloadAndMakeThumbnail(
@@ -326,13 +331,12 @@ final class PhotoListViewModel {
                         return (idx, r)
                     }
                 }
-                // 每完成一张立刻在主线程更新 UI
                 for await (idx, result) in group {
                     guard idx < self.photos.count else { continue }
                     self.photos[idx].thumbnailData = result.pngData
                     self.photos[idx].isLivePhoto = result.isLivePhoto
                     self.photos[idx].localCacheURL = result.cachedFileURL
-                    self.photos[idx].detectionStatus = .detected
+                    self.photos[idx].detectionStatus = result.pngData != nil ? .detected : .failed("缩略图生成失败")
                     self.thumbLoadingDone += 1
                 }
             }

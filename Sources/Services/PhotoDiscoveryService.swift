@@ -58,22 +58,22 @@ final class PhotoDiscoveryService {
             return makeResult(from: localURL)
         }
 
-        // adb pull 全量文件
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: adbPath)
-        process.arguments = ["-s", serial, "pull", phonePath, localURL.path]
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
-
+        // adb pull 带超时（大文件最多等 90 秒）
         do {
-            try process.run()
-            process.waitUntilExit()
+            let result = try Process.execute(
+                executableURL: URL(fileURLWithPath: adbPath),
+                arguments: ["-s", serial, "pull", phonePath, localURL.path],
+                timeout: 90
+            )
 
-            guard process.terminationStatus == 0,
+            guard result.exitCode == 0,
                   FileManager.default.fileExists(atPath: localURL.path) else {
+                // 部分下载的残损文件清理掉
+                try? FileManager.default.removeItem(at: localURL)
                 return ThumbnailResult(pngData: nil, cachedFileURL: nil, isLivePhoto: false)
             }
         } catch {
+            try? FileManager.default.removeItem(at: localURL)
             return ThumbnailResult(pngData: nil, cachedFileURL: nil, isLivePhoto: false)
         }
 
@@ -142,10 +142,10 @@ final class PhotoDiscoveryService {
         let output: String
         do {
             output = try adbService.shell(
-                command: findCommand, adbPath: adbPath, serial: serial, timeout: 120
+                command: findCommand, adbPath: adbPath, serial: serial, timeout: 60
             )
         } catch {
-            output = try await scanWithLS(directory: directory, days: days, adbPath: adbPath, serial: serial)
+            output = try await scanWithLS(directory: directory, adbPath: adbPath, serial: serial)
         }
 
         let filePaths = output
@@ -170,32 +170,45 @@ final class PhotoDiscoveryService {
         return try await getFileMetadata(filePaths: filePaths, adbPath: adbPath, serial: serial)
     }
 
-    private func scanWithLS(directory: String, days: Int, adbPath: String, serial: String) async throws -> String {
+    private func scanWithLS(directory: String, adbPath: String, serial: String) async throws -> String {
+        // ls 回退方案不按日期过滤，靠后续 getFileMetadata 拿到时间戳后在 Swift 侧过滤
         return try adbService.shell(
             command: "ls -1 \(directory)/*.jpg \(directory)/*.jpeg \(directory)/*.png \(directory)/*.heic 2>/dev/null | grep -vi trash",
-            adbPath: adbPath, serial: serial, timeout: 60
+            adbPath: adbPath, serial: serial, timeout: 30
         )
     }
 
     private func getFileMetadata(filePaths: [String], adbPath: String, serial: String) async throws -> [PhotoItem] {
-        let pathsEscaped = filePaths.map { "\"\($0)\"" }.joined(separator: " ")
-        let cmd = "for f in \(pathsEscaped); do [ -f \"$f\" ] && stat -c '%s|%Y|%n' \"$f\" 2>/dev/null; done"
-        let output = try adbService.shell(command: cmd, adbPath: adbPath, serial: serial, timeout: 60)
-
+        // 分批执行 stat，避免命令行长溢出 ADB shell 缓冲区
+        let chunkSize = 30
         var photos: [PhotoItem] = []
-        for line in output.components(separatedBy: .newlines).map({ $0.trimmingCharacters(in: .whitespaces) }) {
-            guard !line.isEmpty else { continue }
-            let parts = line.components(separatedBy: "|")
-            guard parts.count >= 3,
-                  let fileSize = Int64(parts[0]),
-                  let timestamp = TimeInterval(parts[1]) else { continue }
-            let path = parts[2]
-            let name = URL(fileURLWithPath: path).lastPathComponent.lowercased()
-            if name.contains("trash") || name.hasPrefix(".") || name.contains("recycle") { continue }
-            photos.append(PhotoItem(
-                phonePath: path, fileSize: fileSize,
-                modificationDate: Date(timeIntervalSince1970: timestamp)
-            ))
+
+        for chunk in stride(from: 0, to: filePaths.count, by: chunkSize) {
+            let batch = Array(filePaths[chunk..<min(chunk + chunkSize, filePaths.count)])
+            let pathsEscaped = batch.map { "\"\($0)\"" }.joined(separator: " ")
+            let cmd = "for f in \(pathsEscaped); do [ -f \"$f\" ] && stat -c '%s|%Y|%n' \"$f\" 2>/dev/null; done"
+
+            let output: String
+            do {
+                output = try adbService.shell(command: cmd, adbPath: adbPath, serial: serial, timeout: 30)
+            } catch {
+                continue  // 单批失败不影响其他批次
+            }
+
+            for line in output.components(separatedBy: .newlines).map({ $0.trimmingCharacters(in: .whitespaces) }) {
+                guard !line.isEmpty else { continue }
+                let parts = line.components(separatedBy: "|")
+                guard parts.count >= 3,
+                      let fileSize = Int64(parts[0]),
+                      let timestamp = TimeInterval(parts[1]) else { continue }
+                let path = parts[2]
+                let name = URL(fileURLWithPath: path).lastPathComponent.lowercased()
+                if name.contains("trash") || name.hasPrefix(".") || name.contains("recycle") { continue }
+                photos.append(PhotoItem(
+                    phonePath: path, fileSize: fileSize,
+                    modificationDate: Date(timeIntervalSince1970: timestamp)
+                ))
+            }
         }
         return photos
     }
