@@ -107,6 +107,17 @@ final class ImportViewModel {
                     successfullyImportedPaths.insert(item.phonePath)
 
                 case .oppoLivePhoto:
+                    // 如果有静态图副本，先删除再导入（静态→Live Photo 升级）
+                    if let staticID = item.staticDuplicateInPhotosID {
+                        await updateProgress(progress, itemName: item.fileName, phase: .preparing)
+                        do {
+                            try await importService.deletePhoto(photosAppID: staticID)
+                            print("🔄 [升级] 已删除静态版，准备导入 Live Photo: \(item.fileName)")
+                        } catch {
+                            print("⚠️ [升级] 删除静态版失败，仍继续导入: \(error.localizedDescription)")
+                        }
+                    }
+
                     await updateProgress(progress, itemName: item.fileName, phase: .converting)
                     let convertDir = sessionDir
                         .appendingPathComponent("converted")

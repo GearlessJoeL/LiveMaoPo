@@ -63,6 +63,9 @@ struct PhotoThumbnail: View {
                     } else if photo.isAlreadyImported {
                         AlreadyImportedBadge()
                     }
+                    if photo.staticDuplicateInPhotosID != nil {
+                        UpgradeBadge()
+                    }
                     if photo.isLivePhoto { LivePhotoBadge() }
                     if !photo.isExcluded {
                         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -158,5 +161,17 @@ struct ExcludedBadge: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 3).padding(.vertical, 1)
         .background(.red.opacity(0.7), in: RoundedRectangle(cornerRadius: 3))
+    }
+}
+
+struct UpgradeBadge: View {
+    var body: some View {
+        HStack(spacing: 2) {
+            Image(systemName: "arrow.up.circle").font(.caption2)
+            Text("可升级").font(.system(size: 7, weight: .bold))
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 3).padding(.vertical, 1)
+        .background(.purple, in: RoundedRectangle(cornerRadius: 3))
     }
 }

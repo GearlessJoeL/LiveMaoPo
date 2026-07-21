@@ -38,7 +38,8 @@ struct RootView: View {
             Button("取消", role: .cancel) {}
         } message: {
             let live = photoListVM.photos.filter { $0.isSelected && $0.isLivePhoto }.count
-            Text("将导入 \(photoListVM.selectedCount) 张照片到照片图库\n含 \(live) 张实况照片\n已导入和已排除的将被跳过")
+            let upgrade = photoListVM.photos.filter { $0.isSelected && $0.staticDuplicateInPhotosID != nil }.count
+            Text(upgradeMessage(selectedCount: photoListVM.selectedCount, live: live, upgrade: upgrade))
         }
         .task { deviceVM.startPolling() }
     }
@@ -91,6 +92,9 @@ struct RootView: View {
                 }
                 if photoListVM.livePhotoCount > 0 {
                     Text("实况 \(photoListVM.livePhotoCount)").font(.caption).foregroundStyle(.yellow)
+                }
+                if photoListVM.staticDuplicateCount > 0 {
+                    Text("可升级 \(photoListVM.staticDuplicateCount)").font(.caption).foregroundStyle(.purple)
                 }
                 if photoListVM.isThumbLoading {
                     ProgressView().scaleEffect(0.5)
@@ -254,6 +258,14 @@ struct RootView: View {
             GuideStep(number: "3", text: "点击刷新按钮或上方「扫描照片」")
         }
         .padding().background(.quinary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    // MARK: - 辅助
+
+    private func upgradeMessage(selectedCount: Int, live: Int, upgrade: Int) -> String {
+        var msg = "将导入 \(selectedCount) 张照片到照片图库\n含 \(live) 张实况照片"
+        if upgrade > 0 { msg += "\n其中 \(upgrade) 张将替换已有的静态版" }
+        return msg
     }
 
     // MARK: - 操作

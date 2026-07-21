@@ -52,6 +52,11 @@ final class PhotoListViewModel {
     /// 已排除数量
     var excludedCount: Int { excludedPhotosList.count }
 
+    /// 可升级为 Live Photo 的静态图数量
+    var staticDuplicateCount: Int {
+        photos.filter { $0.staticDuplicateInPhotosID != nil }.count
+    }
+
     private let discoveryService = PhotoDiscoveryService()
     private let importService = PhotosLibraryImportService()
 
@@ -114,7 +119,7 @@ final class PhotoListViewModel {
             // 2. 加载已排除的集合
             let excludedPaths = ExcludedPhotoStore.all()
 
-            // 3. 对比相册去重（多维度：文件名 + 大小 + 日期）
+            // 3. Pass 1: 多因素投票去重
             await MainActor.run {
                 self.scanStatusText = "正在对比相册..."
                 self.scanProgress = (found: items.count, total: items.count)
@@ -125,16 +130,15 @@ final class PhotoListViewModel {
             ) ?? Date().addingTimeInterval(-Double(days + 1) * 86400)
 
             let existingPhotos = await importService.fetchExistingPhotos(sinceDate: sinceDate)
-
-            // 建立文件名 → ExistingPhotoInfo 的快速查找表
             var photoInfoByName: [String: ExistingPhotoInfo] = [:]
             for info in existingPhotos {
                 photoInfoByName[info.fileName.lowercased()] = info
             }
 
-            // 4. 多因素投票标记
             var markedItems = items
             var md5Candidates: [(info: ExistingPhotoInfo, phonePath: String)] = []
+            // Pass 2 候选：文件名+日期匹配但大小不匹配 → 等缩略图下载后通过 PHAsset 判断
+            var pass2Candidates: [(index: Int, info: ExistingPhotoInfo)] = []
 
             for i in markedItems.indices {
                 if excludedPaths.contains(markedItems[i].phonePath) {
@@ -144,29 +148,32 @@ final class PhotoListViewModel {
                 }
 
                 guard let existingInfo = photoInfoByName[markedItems[i].fileName.lowercased()] else {
-                    continue  // 相册中无同名文件，不匹配
+                    continue
                 }
 
-                let (_, confidence) = existingInfo.match(
+                let result = existingInfo.match(
                     phoneFileName: markedItems[i].fileName,
                     phoneFileSize: markedItems[i].fileSize,
                     phoneDate: markedItems[i].modificationDate
                 )
 
-                switch confidence {
+                switch result.confidence {
                 case 3:
-                    // 高置信：直接确认重复
                     markedItems[i].isAlreadyImported = true
                     markedItems[i].isSelected = false
+                case 2 where result.nameVote && result.dateVote:
+                    // 文件名+日期匹配，大小不匹配 → 可能是 Live Photo，等 Pass 2
+                    markedItems[i].possibleLiveDuplicate = true
+                    markedItems[i].matchedPhotosAppID = existingInfo.photosAppID
+                    pass2Candidates.append((index: i, info: existingInfo))
                 case 2:
-                    // 中置信：加入 MD5 二次校验队列
                     md5Candidates.append((info: existingInfo, phonePath: markedItems[i].phonePath))
                 default:
-                    break  // ≤1 票，不匹配
+                    break
                 }
             }
 
-            // 5. MD5 二次校验（仅对中置信候选）
+            // 4. MD5 校验（仅对非 name+date 的 2 票候选）
             if !md5Candidates.isEmpty {
                 await MainActor.run {
                     self.scanStatusText = "正在校验重复 (\(md5Candidates.count) 张)..."
@@ -205,9 +212,39 @@ final class PhotoListViewModel {
                 self.scanStatusText = "共 \(markedItems.count) 张 (新增 \(self.newPhotoCount) 张, 已导入 \(importedCount) 张)"
             }
 
-            // 4. 下载完整文件并生成缩略图（文件缓存复用给导入阶段）
+            // 5. 下载完整文件 + 生成缩略图 + Live Photo 检测
             try? FileManager.default.createDirectory(at: fileCacheDir, withIntermediateDirectories: true)
             await loadFullFilesAndThumbnails(adbPath: adbPath, serial: serial)
+
+            // 6. Pass 2: 对 Live Photo 候选做 PHAsset 二次确认
+            if !pass2Candidates.isEmpty {
+                await MainActor.run {
+                    self.scanStatusText = "正在确认实况照片状态..."
+                }
+
+                for (idx, _) in pass2Candidates {
+                    guard idx < photos.count,
+                          let appID = photos[idx].matchedPhotosAppID,
+                          photos[idx].isLivePhoto else { continue }
+
+                    let isLiveInPhotos = importService.checkAssetIsLivePhoto(photosAppID: appID)
+
+                    if isLiveInPhotos {
+                        // Photos.app 中也是 Live Photo → 确认已导入
+                        photos[idx].isAlreadyImported = true
+                        photos[idx].isSelected = false
+                        photos[idx].possibleLiveDuplicate = false
+                    } else {
+                        // Photos.app 中是静态图 → 保持未导入，标记可替换升级
+                        photos[idx].isAlreadyImported = false
+                        photos[idx].staticDuplicateInPhotosID = appID
+                        photos[idx].possibleLiveDuplicate = false
+                    }
+                }
+
+                let finalImported = photos.filter(\.isAlreadyImported).count
+                self.scanStatusText = "共 \(photos.count) 张 (新增 \(self.newPhotoCount) 张, 已导入 \(finalImported) 张)"
+            }
         } catch {
             await MainActor.run {
                 self.errorMessage = error.localizedDescription
@@ -351,6 +388,8 @@ final class PhotoListViewModel {
         guard let idx = indexFor(phonePath: phonePath) else { return }
         photos[idx].isAlreadyImported = true
         photos[idx].isSelected = false
+        photos[idx].staticDuplicateInPhotosID = nil
+        photos[idx].matchedPhotosAppID = nil
     }
 
     /// 从管理面板恢复所有已排除照片

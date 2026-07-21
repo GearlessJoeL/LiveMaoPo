@@ -34,6 +34,15 @@ struct PhotoItem: Identifiable, Hashable {
     /// 用户标记为"永不导入"
     var isExcluded: Bool = false
 
+    /// Pass 1 标记：疑似 Live Photo 重复（文件名+日期匹配，大小不匹配）
+    var possibleLiveDuplicate: Bool = false
+
+    /// 匹配到的 Photos.app 中已有照片的 ID（Pass 2 用）
+    var matchedPhotosAppID: String?
+
+    /// 相册中存在同名静态图（非 Live Photo），导入时需替换升级
+    var staticDuplicateInPhotosID: String?
+
     /// 检测状态
     var detectionStatus: DetectionStatus = .pending
 

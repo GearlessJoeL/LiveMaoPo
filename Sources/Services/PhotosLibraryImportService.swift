@@ -226,6 +226,32 @@ final class PhotosLibraryImportService {
     }
 
     var supportsLivePhotoImport: Bool { true }
+
+    // MARK: - PHAsset 查询 / 删除
+
+    /// 通过 Photos.app 内部 ID 查询是否为 Live Photo
+    func checkAssetIsLivePhoto(photosAppID: String) -> Bool {
+        let fetchResult = PHAsset.fetchAssets(
+            withLocalIdentifiers: [photosAppID], options: nil
+        )
+        guard let asset = fetchResult.firstObject else { return false }
+        return asset.mediaSubtypes.contains(.photoLive)
+    }
+
+    /// 从 Photos.app 删除指定照片（用于静态→Live Photo 替换）
+    func deletePhoto(photosAppID: String) async throws {
+        let fetchResult = PHAsset.fetchAssets(
+            withLocalIdentifiers: [photosAppID], options: nil
+        )
+        guard let asset = fetchResult.firstObject else {
+            throw ImportError.importFailed("未找到要替换的照片")
+        }
+
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.deleteAssets([asset] as NSArray)
+        }
+        print("🗑️ [PhotoKit] 已删除旧照片: \(photosAppID)")
+    }
 }
 
 // MARK: - 模型
@@ -247,18 +273,20 @@ struct ExistingPhotoInfo: Hashable {
     }
 
     /// 多维度匹配：三因素投票法
-    /// - Returns: (isMatch, confidence) — confidence 为匹配票数(0-3)
-    func match(phoneFileName: String, phoneFileSize: Int64, phoneDate: Date) -> (isMatch: Bool, confidence: Int) {
-        let nameMatch = fileName.lowercased() == phoneFileName.lowercased()
-        let sizeMatch = fileSize > 0 && phoneFileSize > 0
+    /// - Returns: 详细投票信息，供调用方做 Pass 1 / Pass 2 分流决策
+    func match(phoneFileName: String, phoneFileSize: Int64, phoneDate: Date)
+        -> (isMatch: Bool, confidence: Int, nameVote: Bool, sizeVote: Bool, dateVote: Bool) {
+        let nameVote = fileName.lowercased() == phoneFileName.lowercased()
+        let sizeVote = fileSize > 0 && phoneFileSize > 0
             && Double(abs(fileSize - phoneFileSize)) / Double(max(fileSize, phoneFileSize)) < 0.01
-        let dateMatch: Bool = {
+        let dateVote: Bool = {
             guard let d = modificationDate else { return false }
             return abs(d.timeIntervalSince(phoneDate)) < 5
         }()
 
-        let votes = [nameMatch, sizeMatch, dateMatch].filter { $0 }.count
-        return (isMatch: votes >= 2, confidence: votes)
+        let votes = [nameVote, sizeVote, dateVote].filter { $0 }.count
+        return (isMatch: votes >= 2, confidence: votes,
+                nameVote: nameVote, sizeVote: sizeVote, dateVote: dateVote)
     }
 }
 
