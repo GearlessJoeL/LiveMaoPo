@@ -6,6 +6,9 @@ import Foundation
 final class ADBService: @unchecked Sendable {
     static let shared = ADBService()
 
+    private let identityCacheLock = NSLock()
+    private var identityCache: [String: [String: String]] = [:]
+
     private init() {}
 
     // MARK: - ADB 定位
@@ -120,10 +123,64 @@ final class ADBService: @unchecked Sendable {
                 }
             }()
 
-            devices.append(DeviceInfo(serial: serial, model: model, status: status))
+            let properties: [String: String]
+            if case .connected = status {
+                properties = readDeviceIdentity(adbPath: adbPath, serial: serial)
+            } else {
+                properties = [:]
+            }
+
+            devices.append(DeviceInfo(
+                serial: serial,
+                model: properties["ro.product.model"] ?? model,
+                manufacturer: properties["ro.product.manufacturer"],
+                brand: properties["ro.product.brand"],
+                marketName: properties["ro.product.marketname"]
+                    ?? properties["ro.vendor.oplus.market.name"]
+                    ?? properties["ro.oplus.market.name"],
+                status: status
+            ))
         }
 
         return devices
+    }
+
+    private func readDeviceIdentity(adbPath: String, serial: String) -> [String: String] {
+        if let cached = identityCacheLock.withLock({ identityCache[serial] }) {
+            return cached
+        }
+
+        guard let result = try? Process.execute(
+            executableURL: URL(fileURLWithPath: adbPath),
+            arguments: ["-s", serial, "shell", "getprop"],
+            timeout: 5
+        ), result.exitCode == 0 else { return [:] }
+
+        let wantedKeys: Set<String> = [
+            "ro.product.model",
+            "ro.product.manufacturer",
+            "ro.product.brand",
+            "ro.product.marketname",
+            "ro.vendor.oplus.market.name",
+            "ro.oplus.market.name",
+        ]
+        var properties: [String: String] = [:]
+        for line in result.stdout.split(whereSeparator: \Character.isNewline) {
+            let text = String(line)
+            guard text.hasPrefix("["),
+                  let separator = text.range(of: "]: ["),
+                  text.hasSuffix("]") else { continue }
+            let key = String(text[text.index(after: text.startIndex)..<separator.lowerBound])
+            guard wantedKeys.contains(key) else { continue }
+            let valueStart = separator.upperBound
+            let value = String(text[valueStart..<text.index(before: text.endIndex)])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty { properties[key] = value }
+        }
+        if !properties.isEmpty {
+            identityCacheLock.withLock { identityCache[serial] = properties }
+        }
+        return properties
     }
 
     // MARK: - Shell 命令执行
