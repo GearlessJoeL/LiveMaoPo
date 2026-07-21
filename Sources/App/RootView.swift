@@ -12,6 +12,7 @@ struct RootView: View {
     @State private var showImportConfirm = false
     @State private var showCompletionSheet = false
     @State private var showManagedPhotos = false
+    @State private var lastScannedDays: Int?
 
     private let columns = [
         GridItem(.adaptive(minimum: 124, maximum: 184), spacing: 10)
@@ -116,7 +117,7 @@ struct RootView: View {
 
     @ViewBuilder
     private var scanButton: some View {
-        if photoListVM.photos.isEmpty {
+        if photoListVM.photos.isEmpty || scanNeedsRefresh {
             scanButtonLabel
                 .buttonStyle(.borderedProminent)
         } else {
@@ -132,7 +133,7 @@ struct RootView: View {
             Task { await startScan() }
         } label: {
             Label(
-                photoListVM.isScanning ? "扫描中…" : (photoListVM.photos.isEmpty ? "扫描照片" : "重新扫描"),
+                scanButtonTitle,
                 systemImage: photoListVM.isScanning ? "hourglass" : (photoListVM.photos.isEmpty ? "magnifyingglass" : "arrow.clockwise")
             )
         }
@@ -153,6 +154,12 @@ struct RootView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         } else if !photoListVM.photos.isEmpty {
+            if scanNeedsRefresh {
+                Label("日期已更改，请重新扫描", systemImage: "exclamationmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize()
+            }
             Text("共 \(photoListVM.pendingPhotos.count) 张待导入")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -327,9 +334,10 @@ struct RootView: View {
         .disabled(
             photoListVM.selectedCount == 0
                 || photoListVM.isThumbLoading
+                || scanNeedsRefresh
                 || importVM.isImporting
         )
-        .help(photoListVM.isThumbLoading ? "预览文件准备完成后可开始导入" : "导入已选照片")
+        .help(importButtonHelp)
     }
 
     // MARK: - 占位
@@ -393,6 +401,25 @@ struct RootView: View {
 
     // MARK: - 辅助
 
+    private var scanNeedsRefresh: Bool {
+        !photoListVM.photos.isEmpty
+            && lastScannedDays != nil
+            && lastScannedDays != preferences.daysToImport
+    }
+
+    private var scanButtonTitle: String {
+        if photoListVM.isScanning { return "扫描中…" }
+        if photoListVM.photos.isEmpty { return "扫描照片" }
+        if scanNeedsRefresh { return "按 \(preferences.daysToImport) 天重新扫描" }
+        return "重新扫描"
+    }
+
+    private var importButtonHelp: String {
+        if scanNeedsRefresh { return "日期已更改，请先按新日期重新扫描" }
+        if photoListVM.isThumbLoading { return "预览文件准备完成后可开始导入" }
+        return "导入已选照片"
+    }
+
     private func upgradeMessage(selectedCount: Int, live: Int, upgrade: Int) -> String {
         var msg = "将导入 \(selectedCount) 张照片到照片图库\n含 \(live) 张实况照片"
         if upgrade > 0 { msg += "\n其中 \(upgrade) 张将替换已有的静态版" }
@@ -403,12 +430,16 @@ struct RootView: View {
 
     private func startScan() async {
         showCompletionSheet = false
+        let requestedDays = preferences.daysToImport
         await photoListVM.scanPhotos(
-            days: preferences.daysToImport,
+            days: requestedDays,
             directories: preferences.selectedCameraDirectories,
             adbPath: deviceVM.adbPath,
             serial: deviceVM.selectedDevice?.serial ?? ""
         )
+        if !photoListVM.photos.isEmpty {
+            lastScannedDays = requestedDays
+        }
     }
 
     private func startImport() {

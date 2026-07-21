@@ -328,10 +328,10 @@ final class PhotoListViewModel {
         var failedCount = 0
         var firstFailure: String?
 
-        // Two bounded full-file transfers are faster than a retry storm on unstable
-        // USB links, while still overlapping phone I/O and local thumbnail decoding.
-        for batchStart in stride(from: 0, to: total, by: 2) {
-            let batchEnd = min(batchStart + 2, total)
+        // Preview requests normally transfer only a 256 KiB header. Four bounded
+        // requests hide ADB startup latency without overwhelming an unstable device.
+        for batchStart in stride(from: 0, to: total, by: 4) {
+            let batchEnd = min(batchStart + 4, total)
             let batchIndices = Array(pendingIndices[batchStart..<batchEnd])
 
             await withTaskGroup(of: (Int, PhotoDiscoveryService.ThumbnailResult).self) { group in

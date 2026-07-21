@@ -9,7 +9,7 @@ DeviceViewModel
   └─ ADBService：定位 ADB、轮询设备
 
 PhotoListViewModel
-  ├─ PhotoDiscoveryService：远端 find/stat、完整文件缓存、缩略图生成
+  ├─ PhotoDiscoveryService：远端 find/stat、EXIF 快速预览、完整文件缓存
   ├─ PhotosLibraryImportService：读取 Photos 近期资产、重复性确认
   └─ PhotoItem：保存扫描、预览、选择和匹配状态
 
@@ -53,8 +53,8 @@ OPPO 实况照片是 JPEG、可选 GainMap 与尾部 MP4 的单文件容器。�
 
 ## 4. 本轮传输性能优化
 
-- 预览：通过 `adb pull -Z` 拉取完整原图，生成缩略图后保留缓存，导入时直接复用。
-- 并发：使用两路有界预览任务，并对短暂的 ADB 断连最多重试两次，避免重试风暴。
+- 预览：对 JPEG 只拉取 256 KiB 文件头并安全解析 IFD1 中的 EXIF 内嵌缩略图；无内嵌预览时才回退完整文件。
+- 并发：快速预览使用四路有界任务；完整文件传输对短暂的 ADB 断连最多重试两次。
 - 选择后传输：仅在导入阶段补拉没有完整缓存的选中项，未选照片不再必然消耗完整传输流量。
 - 缓存：完整缓存同时验证标识与期望大小，扫描、预览和导入之间安全复用。
 - ADB：对已经压缩的图片使用 `adb pull -Z`，避免无收益的传输压缩；旧版 platform-tools 自动回退。

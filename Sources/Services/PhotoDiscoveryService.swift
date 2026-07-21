@@ -63,6 +63,7 @@ final class PhotoDiscoveryService: @unchecked Sendable {
         let localURL = cacheDir.appendingPathComponent(
             SafePath.cacheFileName(for: phonePath, namespace: namespace)
         )
+        let previewURL = localURL.appendingPathExtension("preview-head")
 
         // 避免重复下载
         if FileManager.default.fileExists(atPath: localURL.path),
@@ -73,12 +74,35 @@ final class PhotoDiscoveryService: @unchecked Sendable {
             return makeResult(from: localURL)
         }
 
+        // Repeated scans reuse the small header cache without touching the phone.
+        if let previewData = try? Data(contentsOf: previewURL),
+           let embeddedThumbnail = JPEGEmbeddedThumbnail.extract(from: previewData) {
+            return makePreviewResult(thumbnail: embeddedThumbnail, header: previewData)
+        }
+
         // A stale or partial cache entry must never be imported as another device file.
         try? FileManager.default.removeItem(at: localURL)
 
+        // OPPO camera JPEGs store a 50–100 KiB EXIF thumbnail near the beginning.
+        // Reading 256 KiB instead of the complete 5–20 MB original makes previews
+        // available quickly; the full file is transferred only after import starts.
+        if let previewResult = try? Process.executeData(
+            executableURL: URL(fileURLWithPath: adbPath),
+            arguments: [
+                "-s", serial, "exec-out",
+                "dd if=\(SafePath.shellQuote(phonePath)) bs=262144 count=1 2>/dev/null",
+            ],
+            timeout: 20
+        ),
+           previewResult.exitCode == 0,
+           let embeddedThumbnail = JPEGEmbeddedThumbnail.extract(from: previewResult.stdout) {
+            try? previewResult.stdout.write(to: previewURL, options: .atomic)
+            return makePreviewResult(thumbnail: embeddedThumbnail, header: previewResult.stdout)
+        }
+
         // Pull the complete file once so preview, Live Photo detection and import
-        // share one reliable cache entry. Partial JPEG data cannot always be decoded
-        // and an extra exec-out command per image makes unstable USB links worse.
+        // share one reliable cache entry. This is only the compatibility fallback for
+        // files without an embedded JPEG preview (for example some PNG/HEIC files).
         do {
             let result = try ADBFilePuller.pull(
                 phonePath: phonePath,
@@ -142,10 +166,27 @@ final class PhotoDiscoveryService: @unchecked Sendable {
         )
     }
 
+    private static func makePreviewResult(thumbnail: Data, header: Data) -> ThumbnailResult {
+        let normalized = makeThumbnailJPEG(from: thumbnail, maxPixel: 300) ?? thumbnail
+        let isLive = BinaryDataScanner.containsOPPOMarker(in: header)
+            || BinaryDataScanner.containsOPPOXMPNamespace(in: header)
+        return ThumbnailResult(
+            pngData: normalized,
+            cachedFileURL: nil,
+            isLivePhoto: isLive,
+            errorMessage: nil
+        )
+    }
+
     /// 从完整 JPEG/HEIC/PNG 文件生成缩略图 JPEG（ImageIO，线程安全）
     private static func makeThumbnailJPEG(from fileURL: URL, maxPixel: CGFloat) -> Data? {
         guard let src = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
 
+        return makeThumbnailJPEG(from: src, maxPixel: maxPixel, createFromFullImage: true)
+    }
+
+    private static func makeThumbnailJPEG(from data: Data, maxPixel: CGFloat) -> Data? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return makeThumbnailJPEG(from: src, maxPixel: maxPixel, createFromFullImage: true)
     }
 
