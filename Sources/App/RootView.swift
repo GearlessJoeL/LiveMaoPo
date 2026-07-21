@@ -14,7 +14,7 @@ struct RootView: View {
     @State private var showManagedPhotos = false
 
     private let columns = [
-        GridItem(.adaptive(minimum: 140, maximum: 180), spacing: 8)
+        GridItem(.adaptive(minimum: 124, maximum: 184), spacing: 10)
     ]
 
     var body: some View {
@@ -30,7 +30,7 @@ struct RootView: View {
             }
             contentArea
         }
-        .frame(minWidth: 900, minHeight: 600)
+        .frame(minWidth: 700, minHeight: 560)
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showManagedPhotos) {
             ManagedPhotosSheet(photoListVM: photoListVM)
@@ -61,74 +61,144 @@ struct RootView: View {
     // MARK: - 顶部控制栏
 
     private var topControlBar: some View {
+        ViewThatFits(in: .horizontal) {
+            topControlBarWide
+                .frame(minWidth: 940)
+            topControlBarCompact
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private var topControlBarWide: some View {
         HStack(spacing: 16) {
             DeviceStatusBadge(deviceVM: deviceVM).frame(width: 220)
             Divider().frame(height: 24)
-
-            // 日期
-            HStack(spacing: 4) {
-                Text("最近").font(.callout).foregroundStyle(.secondary)
-                Picker("", selection: Binding(get: { preferences.daysToImport },
-                                               set: { preferences.daysToImport = $0 })) {
-                    Text("1天").tag(1); Text("3天").tag(3); Text("7天").tag(7)
-                    Text("14天").tag(14); Text("30天").tag(30)
-                }.labelsHidden().frame(width: 65)
-                Text("的照片").font(.callout).foregroundStyle(.secondary)
-            }
-
-            Button {
-                Task { await startScan() }
-            } label: {
-                Label(photoListVM.isScanning ? "扫描中…" : "扫描照片",
-                      systemImage: photoListVM.isScanning ? "hourglass" : "magnifyingglass")
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(photoListVM.isScanning || deviceVM.selectedDevice == nil)
-
-            if photoListVM.isScanning {
-                ProgressView().scaleEffect(0.7)
-                Text(photoListVM.scanStatusText).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-
-            if !photoListVM.photos.isEmpty, !photoListVM.isScanning {
-                Text("共 \(photoListVM.pendingPhotos.count) 张待导入").font(.callout).foregroundStyle(.secondary)
-                if photoListVM.managedPhotos.count > 0 {
-                    Button {
-                        showManagedPhotos = true
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "tray.full")
-                            Text("已管理 \(photoListVM.managedPhotos.count) 张")
-                        }
-                        .font(.caption)
-                    }
-                    .buttonStyle(.bordered).controlSize(.small)
-                }
-                if photoListVM.livePhotoCount > 0 {
-                    Text("实况 \(photoListVM.livePhotoCount)").font(.caption).foregroundStyle(.yellow)
-                }
-                if photoListVM.staticDuplicateCount > 0 {
-                    Text("可升级 \(photoListVM.staticDuplicateCount)").font(.caption).foregroundStyle(.purple)
-                }
-                if photoListVM.isThumbLoading {
-                    ProgressView().scaleEffect(0.5)
-                    Text("预览 \(photoListVM.thumbLoadingDone)/\(photoListVM.thumbLoadingTotal)").font(.caption).foregroundStyle(.tertiary)
-                }
-            }
+            dateRangeControl
+            scanButton
+            scanSummary
 
             Spacer()
+            utilityButtons
+        }
+    }
 
+    private var topControlBarCompact: some View {
+        VStack(spacing: 8) {
+            HStack {
+                DeviceStatusBadge(deviceVM: deviceVM)
+                Spacer()
+                utilityButtons
+            }
+            HStack(spacing: 12) {
+                dateRangeControl
+                scanButton
+                scanSummary
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private var dateRangeControl: some View {
+        HStack(spacing: 4) {
+            Text("最近").font(.callout).foregroundStyle(.secondary)
+            Picker("", selection: Binding(get: { preferences.daysToImport },
+                                           set: { preferences.daysToImport = $0 })) {
+                Text("1天").tag(1); Text("3天").tag(3); Text("7天").tag(7)
+                Text("14天").tag(14); Text("30天").tag(30)
+            }
+            .labelsHidden()
+            .frame(width: 65)
+            Text("的照片").font(.callout).foregroundStyle(.secondary)
+        }
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private var scanButton: some View {
+        if photoListVM.photos.isEmpty {
+            scanButtonLabel
+                .buttonStyle(.borderedProminent)
+        } else {
+            scanButtonLabel
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(.secondary)
+        }
+    }
+
+    private var scanButtonLabel: some View {
+        Button {
+            Task { await startScan() }
+        } label: {
+            Label(
+                photoListVM.isScanning ? "扫描中…" : (photoListVM.photos.isEmpty ? "扫描照片" : "重新扫描"),
+                systemImage: photoListVM.isScanning ? "hourglass" : (photoListVM.photos.isEmpty ? "magnifyingglass" : "arrow.clockwise")
+            )
+        }
+        .disabled(
+            photoListVM.isScanning
+                || photoListVM.isThumbLoading
+                || importVM.isImporting
+                || deviceVM.selectedDevice == nil
+        )
+    }
+
+    @ViewBuilder
+    private var scanSummary: some View {
+        if photoListVM.isScanning {
+            ProgressView().scaleEffect(0.7)
+            Text(photoListVM.scanStatusText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        } else if !photoListVM.photos.isEmpty {
+            Text("共 \(photoListVM.pendingPhotos.count) 张待导入")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            if photoListVM.managedPhotos.count > 0 {
+                Button {
+                    showManagedPhotos = true
+                } label: {
+                    Label("已管理 \(photoListVM.managedPhotos.count)", systemImage: "tray.full")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            if photoListVM.livePhotoCount > 0 {
+                Text("实况 \(photoListVM.livePhotoCount)")
+                    .font(.caption).foregroundStyle(.yellow)
+            }
+            if photoListVM.staticDuplicateCount > 0 {
+                Text("可升级 \(photoListVM.staticDuplicateCount)")
+                    .font(.caption).foregroundStyle(.purple)
+            }
+            if photoListVM.isThumbLoading {
+                ProgressView().scaleEffect(0.5)
+                Text("预览 \(photoListVM.thumbLoadingDone)/\(photoListVM.thumbLoadingTotal)")
+                    .font(.caption).foregroundStyle(.tertiary)
+                    .fixedSize()
+            }
+        }
+    }
+
+    private var utilityButtons: some View {
+        HStack(spacing: 8) {
             if let err = deviceVM.errorMessage {
                 Button { Task { await deviceVM.refreshDevices() } } label: {
                     Image(systemName: "arrow.clockwise.circle").foregroundStyle(.red)
-                }.help(err)
+                }
+                .help(err)
             }
 
             Button { showSettings = true } label: {
                 Image(systemName: "gearshape").font(.title3)
-            }.buttonStyle(.borderless).help("设置")
+            }
+            .buttonStyle(.borderless)
+            .help("设置")
         }
-        .padding(.horizontal, 16).padding(.vertical, 10)
     }
 
     // MARK: - 内容区
@@ -151,30 +221,10 @@ struct RootView: View {
 
     private var photoBrowserWithToolbar: some View {
         VStack(spacing: 0) {
-            // 选择工具栏
-            HStack(spacing: 10) {
-                Button("全选新增") { photoListVM.toggleSelectAll() }.buttonStyle(.bordered).controlSize(.small)
-                Button("仅选实况") { photoListVM.selectOnlyLivePhotos() }.buttonStyle(.bordered).controlSize(.small)
-                Button("取消全选") { photoListVM.deselectAll() }.buttonStyle(.bordered).controlSize(.small)
-
-                if photoListVM.selectedCount > 0 {
-                    Button { photoListVM.excludeSelected() } label: {
-                        Label("排除选中 \(photoListVM.selectedCount) 张", systemImage: "eye.slash")
-                    }
-                    .buttonStyle(.bordered).controlSize(.small).tint(.orange)
-                }
-
-                Spacer()
-
-                Text("\(photoListVM.selectedCount) 张选中").font(.callout).foregroundStyle(.secondary)
-
-                Button {
-                    showImportConfirm = true
-                } label: {
-                    Label("开始导入 (\(photoListVM.selectedCount))", systemImage: "square.and.arrow.down")
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(photoListVM.selectedCount == 0 || importVM.isImporting)
+            ViewThatFits(in: .horizontal) {
+                selectionToolbarWide
+                    .frame(minWidth: 880)
+                selectionToolbarCompact
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
 
@@ -213,6 +263,73 @@ struct RootView: View {
                 .padding(12)
             }
         }
+    }
+
+    private var selectionToolbarWide: some View {
+        ZStack {
+            HStack {
+                selectionControls
+                Spacer()
+                selectionCount
+            }
+            importButton
+        }
+        .frame(minHeight: 34)
+    }
+
+    private var selectionToolbarCompact: some View {
+        VStack(spacing: 8) {
+            importButton
+            HStack {
+                selectionControls
+                Spacer(minLength: 8)
+                selectionCount
+            }
+        }
+    }
+
+    private var selectionControls: some View {
+        HStack(spacing: 8) {
+            Button("全选新增") { photoListVM.toggleSelectAll() }
+            Button("仅选实况") { photoListVM.selectOnlyLivePhotos() }
+            Button("取消全选") { photoListVM.deselectAll() }
+
+            if photoListVM.selectedCount > 0 {
+                Button { photoListVM.excludeSelected() } label: {
+                    Label("排除 \(photoListVM.selectedCount)", systemImage: "eye.slash")
+                }
+                .tint(.orange)
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
+    }
+
+    private var selectionCount: some View {
+        Text("\(photoListVM.selectedCount) 张选中")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .fixedSize()
+    }
+
+    private var importButton: some View {
+        Button {
+            showImportConfirm = true
+        } label: {
+            Label("开始导入 \(photoListVM.selectedCount) 张", systemImage: "square.and.arrow.down")
+                .fontWeight(.semibold)
+                .frame(minWidth: 150)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .keyboardShortcut(.defaultAction)
+        .disabled(
+            photoListVM.selectedCount == 0
+                || photoListVM.isThumbLoading
+                || importVM.isImporting
+        )
+        .help(photoListVM.isThumbLoading ? "预览文件准备完成后可开始导入" : "导入已选照片")
     }
 
     // MARK: - 占位
