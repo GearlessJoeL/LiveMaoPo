@@ -10,6 +10,34 @@ enum ADBFilePuller {
         serial: String,
         timeout: TimeInterval
     ) throws -> (stdout: String, stderr: String, exitCode: Int32) {
+        var lastResult: (stdout: String, stderr: String, exitCode: Int32)?
+
+        for attempt in 1...3 {
+            let result = try performPull(
+                phonePath: phonePath,
+                localURL: localURL,
+                adbPath: adbPath,
+                serial: serial,
+                timeout: timeout
+            )
+            guard result.exitCode != 0 else { return result }
+            lastResult = result
+
+            guard attempt < 3, isTransientConnectionFailure(result) else { return result }
+            try? FileManager.default.removeItem(at: localURL)
+            Thread.sleep(forTimeInterval: 0.4 * Double(attempt))
+        }
+
+        return lastResult ?? ("", "ADB 文件传输失败", -1)
+    }
+
+    private static func performPull(
+        phonePath: String,
+        localURL: URL,
+        adbPath: String,
+        serial: String,
+        timeout: TimeInterval
+    ) throws -> (stdout: String, stderr: String, exitCode: Int32) {
         let uncompressed = try Process.execute(
             executableURL: URL(fileURLWithPath: adbPath),
             arguments: ["-s", serial, "pull", "-Z", phonePath, localURL.path],
@@ -30,5 +58,21 @@ enum ADBFilePuller {
             arguments: ["-s", serial, "pull", phonePath, localURL.path],
             timeout: timeout
         )
+    }
+
+    private static func isTransientConnectionFailure(
+        _ result: (stdout: String, stderr: String, exitCode: Int32)
+    ) -> Bool {
+        let diagnostic = (result.stdout + " " + result.stderr).lowercased()
+        return [
+            "device offline",
+            "device not found",
+            "no devices/emulators found",
+            "connection reset",
+            "connection closed",
+            "device disconnected",
+            "transport error",
+            "closed",
+        ].contains { diagnostic.contains($0) }
     }
 }

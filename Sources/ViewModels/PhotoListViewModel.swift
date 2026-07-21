@@ -325,10 +325,13 @@ final class PhotoListViewModel {
         thumbLoadingDone = 0
 
         let cacheDir = fileCacheDir
+        var failedCount = 0
+        var firstFailure: String?
 
-        // 三路并发通常能跑满 USB，同时避免多个完整 adb pull 互相争抢而超时。
-        for batchStart in stride(from: 0, to: total, by: 3) {
-            let batchEnd = min(batchStart + 3, total)
+        // Two bounded full-file transfers are faster than a retry storm on unstable
+        // USB links, while still overlapping phone I/O and local thumbnail decoding.
+        for batchStart in stride(from: 0, to: total, by: 2) {
+            let batchEnd = min(batchStart + 2, total)
             let batchIndices = Array(pendingIndices[batchStart..<batchEnd])
 
             await withTaskGroup(of: (Int, PhotoDiscoveryService.ThumbnailResult).self) { group in
@@ -351,13 +354,23 @@ final class PhotoListViewModel {
                     self.photos[idx].thumbnailData = result.pngData
                     self.photos[idx].isLivePhoto = result.isLivePhoto
                     self.photos[idx].localCacheURL = result.cachedFileURL
-                    self.photos[idx].detectionStatus = result.pngData != nil ? .detected : .failed("缩略图生成失败")
+                    if let message = result.errorMessage {
+                        failedCount += 1
+                        firstFailure = firstFailure ?? message
+                        self.photos[idx].detectionStatus = .failed(message)
+                    } else {
+                        self.photos[idx].detectionStatus = .detected
+                    }
                     self.thumbLoadingDone += 1
                 }
             }
         }
 
         isThumbLoading = false
+        if failedCount > 0 {
+            let detail = firstFailure ?? "未知错误"
+            errorMessage = "\(failedCount) 张照片预览加载失败：\(detail)。请保持手机解锁并确认 USB 调试连接后重新扫描。"
+        }
     }
 
     /// 批量排除选中照片

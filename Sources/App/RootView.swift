@@ -21,6 +21,13 @@ struct RootView: View {
         VStack(spacing: 0) {
             topControlBar
             Divider()
+            if let message = photoListVM.errorMessage {
+                ErrorBanner(message: message) {
+                    photoListVM.errorMessage = nil
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
             contentArea
         }
         .frame(minWidth: 900, minHeight: 600)

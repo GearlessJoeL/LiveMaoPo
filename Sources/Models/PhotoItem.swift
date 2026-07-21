@@ -22,7 +22,7 @@ struct PhotoItem: Identifiable, Hashable, Sendable {
     /// 是否为 OPPO 实况照片（检测后设置）
     var isLivePhoto: Bool = false
 
-    /// 缩略图数据（从手机拉取的文件头部，用于预览 + Live Photo 检测）
+    /// 缩略图数据（由本地完整文件缓存生成）
     var thumbnailData: Data?
 
     /// 是否已经存在于 Mac 相册中

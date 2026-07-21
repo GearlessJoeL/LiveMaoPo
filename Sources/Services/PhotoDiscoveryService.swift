@@ -44,6 +44,7 @@ final class PhotoDiscoveryService: @unchecked Sendable {
         let pngData: Data?
         let cachedFileURL: URL?
         let isLivePhoto: Bool
+        let errorMessage: String?
     }
 
     static func downloadAndMakeThumbnail(
@@ -75,29 +76,9 @@ final class PhotoDiscoveryService: @unchecked Sendable {
         // A stale or partial cache entry must never be imported as another device file.
         try? FileManager.default.removeItem(at: localURL)
 
-        // Fast path: most camera JPEG/DNG files carry an embedded preview near the
-        // beginning. Pulling only 512 KiB makes the grid responsive and avoids
-        // downloading every unselected full-resolution original.
-        if let previewData = try? Process.executeData(
-            executableURL: URL(fileURLWithPath: adbPath),
-            arguments: [
-                "-s", serial, "exec-out",
-                "dd if=\(SafePath.shellQuote(phonePath)) bs=262144 count=2 2>/dev/null",
-            ],
-            timeout: 20
-        ).stdout,
-           !previewData.isEmpty,
-           let previewJPEG = makeThumbnailJPEG(
-                from: previewData,
-                maxPixel: 300,
-                dataIsComplete: expectedFileSize.map { Int64(previewData.count) >= $0 } ?? false
-           ) {
-            let isLive = BinaryDataScanner.containsOPPOMarker(in: previewData)
-                || BinaryDataScanner.containsOPPOXMPNamespace(in: previewData)
-            return ThumbnailResult(pngData: previewJPEG, cachedFileURL: nil, isLivePhoto: isLive)
-        }
-
-        // adb pull 带超时（大文件最多等 90 秒）
+        // Pull the complete file once so preview, Live Photo detection and import
+        // share one reliable cache entry. Partial JPEG data cannot always be decoded
+        // and an extra exec-out command per image makes unstable USB links worse.
         do {
             let result = try ADBFilePuller.pull(
                 phonePath: phonePath,
@@ -107,15 +88,33 @@ final class PhotoDiscoveryService: @unchecked Sendable {
                 timeout: 90
             )
 
-            guard result.exitCode == 0,
-                  FileManager.default.fileExists(atPath: localURL.path) else {
+            guard result.exitCode == 0 else {
                 // 部分下载的残损文件清理掉
                 try? FileManager.default.removeItem(at: localURL)
-                return ThumbnailResult(pngData: nil, cachedFileURL: nil, isLivePhoto: false)
+                return ThumbnailResult(
+                    pngData: nil,
+                    cachedFileURL: nil,
+                    isLivePhoto: false,
+                    errorMessage: transferDiagnostic(stdout: result.stdout, stderr: result.stderr)
+                )
+            }
+
+            guard FileManager.default.fileExists(atPath: localURL.path) else {
+                return ThumbnailResult(
+                    pngData: nil,
+                    cachedFileURL: nil,
+                    isLivePhoto: false,
+                    errorMessage: "ADB 报告传输成功，但本地文件不存在"
+                )
             }
         } catch {
             try? FileManager.default.removeItem(at: localURL)
-            return ThumbnailResult(pngData: nil, cachedFileURL: nil, isLivePhoto: false)
+            return ThumbnailResult(
+                pngData: nil,
+                cachedFileURL: nil,
+                isLivePhoto: false,
+                errorMessage: error.localizedDescription
+            )
         }
 
         return makeResult(from: localURL)
@@ -135,7 +134,12 @@ final class PhotoDiscoveryService: @unchecked Sendable {
         // 缩略图（从完整文件解码，保证正确）
         let png = makeThumbnailJPEG(from: localURL, maxPixel: 300)
 
-        return ThumbnailResult(pngData: png, cachedFileURL: localURL, isLivePhoto: isLive)
+        return ThumbnailResult(
+            pngData: png,
+            cachedFileURL: localURL,
+            isLivePhoto: isLive,
+            errorMessage: png == nil ? "文件已传输，但图片格式损坏或不受系统支持" : nil
+        )
     }
 
     /// 从完整 JPEG/HEIC/PNG 文件生成缩略图 JPEG（ImageIO，线程安全）
@@ -143,23 +147,6 @@ final class PhotoDiscoveryService: @unchecked Sendable {
         guard let src = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
 
         return makeThumbnailJPEG(from: src, maxPixel: maxPixel, createFromFullImage: true)
-    }
-
-    private static func makeThumbnailJPEG(
-        from data: Data,
-        maxPixel: CGFloat,
-        dataIsComplete: Bool
-    ) -> Data? {
-        let src = CGImageSourceCreateIncremental(nil)
-        CGImageSourceUpdateData(src, data as CFData, dataIsComplete)
-
-        // Incomplete sources may still expose an embedded EXIF/DNG thumbnail.
-        // Never ask ImageIO to decode the absent full-resolution tail in that case.
-        return makeThumbnailJPEG(
-            from: src,
-            maxPixel: maxPixel,
-            createFromFullImage: dataIsComplete
-        )
     }
 
     private static func makeThumbnailJPEG(
@@ -189,6 +176,14 @@ final class PhotoDiscoveryService: @unchecked Sendable {
         guard CGImageDestinationFinalize(dest) else { return nil }
 
         return output as Data
+    }
+
+    private static func transferDiagnostic(stdout: String, stderr: String) -> String {
+        let combined = (stderr + " " + stdout)
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !combined.isEmpty else { return "ADB 文件传输失败" }
+        return String(combined.prefix(240))
     }
 
     // MARK: - 单目录扫描
