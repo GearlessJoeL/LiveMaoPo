@@ -32,7 +32,6 @@ final class ImportViewModel {
     /// 成功导入的照片路径集合（用于调用方更新去重状态）
     var successfullyImportedPaths: Set<String> = []
 
-    private let transferService = PhotoTransferService()
     private let detector = LivePhotoDetector()
     private let converter = LivePhotoConverter()
     private let importService = PhotosLibraryImportService()
@@ -51,8 +50,7 @@ final class ImportViewModel {
     /// 开始导入管线
     func startImport(
         items: [PhotoItem],
-        adbPath: String,
-        serial: String,
+        service: PTPMediaService,
         sessionDir: URL
     ) async {
         isImporting = true
@@ -94,12 +92,7 @@ final class ImportViewModel {
                     localURL = cached
                 } else {
                     updateProgress(progress, itemName: item.fileName, phase: .transferring)
-                    localURL = try await transferService.transferPhoto(
-                        phonePath: item.phonePath,
-                        to: sessionDir,
-                        adbPath: adbPath,
-                        serial: serial
-                    )
+                    localURL = try await service.download(item: item, to: sessionDir)
                 }
 
                 if item.mediaKind.isVideo {
@@ -180,7 +173,7 @@ final class ImportViewModel {
     }
 
     /// 重试失败的导入
-    func retryFailed(adbPath: String, serial: String, sessionDir: URL) async {
+    func retryFailed(sessionDir: URL) async {
         // 清除失败记录，用户可以重新开始
         failedItems = []
         isCancelled = false

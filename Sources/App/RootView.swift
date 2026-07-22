@@ -12,7 +12,12 @@ struct RootView: View {
     @State private var showImportConfirm = false
     @State private var showCompletionSheet = false
     @State private var showManagedPhotos = false
-    @State private var lastScannedDays: Int?
+    @State private var lastScannedRange: MediaDateRange?
+    @State private var showCustomDatePicker = false
+    @State private var customDateDraft = Date()
+    @State private var customRangeIsAll = false
+    @State private var showLongRangeWarning = false
+    @State private var pendingScanRange: MediaDateRange?
 
     private let columns = [
         GridItem(.adaptive(minimum: 124, maximum: 184), spacing: 10)
@@ -31,7 +36,7 @@ struct RootView: View {
             }
             contentArea
         }
-        .frame(minWidth: 700, minHeight: 560)
+        .frame(minWidth: 620, minHeight: 520)
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showManagedPhotos) {
             ManagedPhotosSheet(photoListVM: photoListVM)
@@ -55,13 +60,19 @@ struct RootView: View {
                 upgrade: upgrade
             ))
         }
-        .task {
-            deviceVM.customADBPath = preferences.adbCustomPath
-            deviceVM.startPolling()
+        .confirmationDialog("扫描范围较大", isPresented: $showLongRangeWarning) {
+            Button("继续扫描") {
+                guard let range = pendingScanRange else { return }
+                pendingScanRange = nil
+                Task { await startScan(dateRange: range) }
+            }
+            Button("取消", role: .cancel) { pendingScanRange = nil }
+        } message: {
+            let estimate = pendingScanRange?.estimatedScanTime ?? "数分钟"
+            Text("预计需要 \(estimate)。首次扫描需要读取手机媒体目录，之后会持续显示已发现数量和预览进度。请保持手机解锁与 USB 连接。")
         }
-        .onChange(of: preferences.adbCustomPath) { _, newValue in
-            deviceVM.customADBPath = newValue
-            Task { await deviceVM.refreshDevices() }
+        .task {
+            deviceVM.startMonitoring()
         }
     }
 
@@ -91,34 +102,97 @@ struct RootView: View {
     }
 
     private var topControlBarCompact: some View {
-        VStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 DeviceStatusBadge(deviceVM: deviceVM)
                 Spacer()
                 utilityButtons
             }
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 dateRangeControl
                 scanButton
-                scanSummary
                 Spacer(minLength: 0)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { scanSummary }
+                VStack(alignment: .leading, spacing: 6) { scanSummary }
             }
         }
     }
 
     private var dateRangeControl: some View {
-        HStack(spacing: 4) {
-            Text("最近").font(.callout).foregroundStyle(.secondary)
-            Picker("", selection: Binding(get: { preferences.daysToImport },
-                                           set: { preferences.daysToImport = $0 })) {
-                Text("1天").tag(1); Text("3天").tag(3); Text("7天").tag(7)
-                Text("14天").tag(14); Text("30天").tag(30)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                Text("时间范围").font(.callout).foregroundStyle(.secondary)
+                Picker("", selection: dateRangePickerSelection) {
+                    Text("最近 1 天").tag(1)
+                    Text("最近 3 天").tag(3)
+                    Text("最近 7 天").tag(7)
+                    Text("最近 14 天").tag(14)
+                    Text("最近 30 天").tag(30)
+                    Divider()
+                    Text("自定义…").tag(-1)
+                }
+                .labelsHidden()
+                .frame(width: 128)
+                if preferences.dateRangeMode == .custom {
+                    Button(preferences.customStartDate.formatted(.dateTime.year().month().day())) {
+                        openCustomRangeEditor()
+                    }
+                        .font(.caption)
+                        .buttonStyle(.link)
+                } else if preferences.dateRangeMode == .all {
+                    Button("全部照片") { openCustomRangeEditor() }
+                        .font(.caption)
+                        .buttonStyle(.link)
+                }
             }
-            .labelsHidden()
-            .frame(width: 65)
-            Text("的媒体").font(.callout).foregroundStyle(.secondary)
+            if let estimate = preferences.selectedDateRange.estimatedScanTime {
+                Label("预计扫描 \(estimate)", systemImage: "clock")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
         }
         .fixedSize()
+        .popover(isPresented: $showCustomDatePicker, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("自定义时间范围").font(.headline)
+                Picker("", selection: $customRangeIsAll) {
+                    Text("指定日期之后").tag(false)
+                    Text("全部照片").tag(true)
+                }
+                .pickerStyle(.segmented)
+                if !customRangeIsAll {
+                    Text("将扫描这一天及之后拍摄的照片和视频")
+                        .font(.caption).foregroundStyle(.secondary)
+                    DatePicker(
+                        "起始日期",
+                        selection: $customDateDraft,
+                        in: Date(timeIntervalSince1970: 0)...Date(),
+                        displayedComponents: .date
+                    )
+                } else {
+                    Text("将扫描手机目录中的全部照片和视频")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button("取消") { showCustomDatePicker = false }
+                    Spacer()
+                    Button("应用") {
+                        if customRangeIsAll {
+                            preferences.dateRangeMode = .all
+                        } else {
+                            preferences.customStartDate = Calendar.current.startOfDay(for: customDateDraft)
+                            preferences.dateRangeMode = .custom
+                        }
+                        showCustomDatePicker = false
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(16)
+            .frame(width: 320)
+        }
     }
 
     @ViewBuilder
@@ -136,7 +210,7 @@ struct RootView: View {
 
     private var scanButtonLabel: some View {
         Button {
-            Task { await startScan() }
+            Task { await requestScan() }
         } label: {
             Label(
                 scanButtonTitle,
@@ -204,7 +278,7 @@ struct RootView: View {
     private var utilityButtons: some View {
         HStack(spacing: 8) {
             if let err = deviceVM.errorMessage {
-                Button { Task { await deviceVM.refreshDevices() } } label: {
+                Button { deviceVM.refreshDevices() } label: {
                     Image(systemName: "arrow.clockwise.circle").foregroundStyle(.red)
                 }
                 .help(err)
@@ -308,6 +382,13 @@ struct RootView: View {
     }
 
     private var selectionControls: some View {
+        ViewThatFits(in: .horizontal) {
+            selectionControlsWide
+            selectionControlsMenu
+        }
+    }
+
+    private var selectionControlsWide: some View {
         HStack(spacing: 8) {
             Button("全选新增") { photoListVM.toggleSelectAll() }
             Button("仅选实况") { photoListVM.selectOnlyLivePhotos() }
@@ -322,6 +403,24 @@ struct RootView: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
+        .fixedSize()
+    }
+
+    private var selectionControlsMenu: some View {
+        Menu {
+            Button("全选新增") { photoListVM.toggleSelectAll() }
+            Button("仅选实况") { photoListVM.selectOnlyLivePhotos() }
+            Button("取消全选") { photoListVM.deselectAll() }
+            if photoListVM.selectedCount > 0 {
+                Divider()
+                Button("排除选中的 \(photoListVM.selectedCount) 项") {
+                    photoListVM.excludeSelected()
+                }
+            }
+        } label: {
+            Label("选择操作", systemImage: "checklist")
+        }
+        .menuStyle(.borderlessButton)
         .fixedSize()
     }
 
@@ -365,16 +464,35 @@ struct RootView: View {
     }
 
     private var welcomePlaceholder: some View {
-        VStack(spacing: 20) {
-            Spacer()
-            Image(systemName: "cable.connector").font(.system(size: 48)).foregroundStyle(.tertiary)
-            if deviceVM.hasAnyDevice {
-                Text("点击上方「扫描媒体」开始").font(.title3).foregroundStyle(.secondary)
-            } else {
-                Text("请连接 OPPO 手机并开启 USB 调试").font(.title3).foregroundStyle(.secondary)
-                usageGuide
+        ScrollView {
+            VStack(spacing: 20) {
+                Image(systemName: deviceVM.hasAnyDevice ? "iphone.gen3" : "cable.connector")
+                    .font(.system(size: 48))
+                    .foregroundStyle(deviceVM.hasAnyDevice ? Color.green : Color.secondary)
+                if deviceVM.hasAnyDevice {
+                    Text("手机已连接，可以开始扫描")
+                        .font(.title3)
+                    Text("保持手机解锁，点击上方「扫描媒体」读取照片和视频")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                } else {
+                    Text("连接手机并切换到照片传输模式")
+                        .font(.title3).fontWeight(.semibold)
+                    if let issue = deviceVM.errorMessage {
+                        Label(issue, systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12)
+                    }
+                    usageGuide
+                }
             }
-            Spacer()
+            .frame(maxWidth: 960)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 32)
+            .frame(maxWidth: .infinity, minHeight: 430)
         }
     }
 
@@ -392,7 +510,7 @@ struct RootView: View {
             }
             .buttonStyle(.bordered)
             Button {
-                Task { await startScan() }
+                Task { await requestScan() }
             } label: {
                 Label("重新扫描", systemImage: "arrow.clockwise")
             }
@@ -402,27 +520,42 @@ struct RootView: View {
     }
 
     private var usageGuide: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("使用步骤：").font(.headline)
-            GuideStep(number: "1", text: "USB 连接手机 → 开启「开发者选项」→「USB 调试」")
-            GuideStep(number: "2", text: "手机上弹出的授权对话框选「允许」")
-            GuideStep(number: "3", text: "点击刷新按钮或上方「扫描媒体」")
+        VStack(spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 10) {
+                    ConnectionGuideStep(number: "1", icon: "lock.open", title: "解锁手机", detail: "连接 USB 并保持屏幕解锁")
+                    ConnectionGuideStep(number: "2", icon: "bell", title: "打开 USB 通知", detail: "点击“正在通过 USB…”通知")
+                    ConnectionGuideStep(number: "3", icon: "photo.on.rectangle", title: "选择照片传输", detail: "选择“照片传输 (PTP)”")
+                    ConnectionGuideStep(number: "4", icon: "checkmark.shield", title: "允许 Mac 配件", detail: "macOS 询问时点“允许”")
+                }
+                VStack(spacing: 8) {
+                    ConnectionGuideRow(number: "1", icon: "lock.open", title: "解锁手机", detail: "连接 USB 并保持屏幕解锁")
+                    ConnectionGuideRow(number: "2", icon: "bell", title: "打开 USB 通知", detail: "点击“正在通过 USB…”通知")
+                    ConnectionGuideRow(number: "3", icon: "photo.on.rectangle", title: "选择照片传输", detail: "选择“照片传输 (PTP)”")
+                    ConnectionGuideRow(number: "4", icon: "checkmark.shield", title: "允许 Mac 配件", detail: "macOS 询问时点“允许”")
+                }
+            }
+            Label("请勿选择“仅充电”；应用只会识别照片传输 (PTP) 模式", systemImage: "info.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
         }
-        .padding().background(.quinary, in: RoundedRectangle(cornerRadius: 10))
+        .padding(14)
+        .background(.quinary, in: RoundedRectangle(cornerRadius: 14))
     }
 
     // MARK: - 辅助
 
     private var scanNeedsRefresh: Bool {
         !photoListVM.photos.isEmpty
-            && lastScannedDays != nil
-            && lastScannedDays != preferences.daysToImport
+            && lastScannedRange != nil
+            && lastScannedRange != preferences.selectedDateRange
     }
 
     private var scanButtonTitle: String {
         if photoListVM.isScanning { return "扫描中…" }
         if photoListVM.photos.isEmpty { return "扫描媒体" }
-        if scanNeedsRefresh { return "按 \(preferences.daysToImport) 天重新扫描" }
+        if scanNeedsRefresh { return "按新范围重新扫描" }
         return "重新扫描"
     }
 
@@ -440,22 +573,65 @@ struct RootView: View {
 
     // MARK: - 操作
 
-    private func startScan() async {
+    private var dateRangePickerSelection: Binding<Int> {
+        Binding(
+            get: {
+                switch preferences.dateRangeMode {
+                case .recent: return preferences.daysToImport
+                case .custom: return -1
+                case .all: return -1
+                }
+            },
+            set: { value in
+                switch value {
+                case -1:
+                    openCustomRangeEditor()
+                default:
+                    preferences.daysToImport = value
+                    preferences.dateRangeMode = .recent
+                }
+            }
+        )
+    }
+
+    private func openCustomRangeEditor() {
+        customDateDraft = preferences.customStartDate
+        customRangeIsAll = preferences.dateRangeMode == .all
+        showCustomDatePicker = true
+    }
+
+    private func requestScan() async {
+        let range = preferences.selectedDateRange
+        if range.estimatedScanTime != nil {
+            pendingScanRange = range
+            showLongRangeWarning = true
+            return
+        }
+        await startScan(dateRange: range)
+    }
+
+    private func startScan(dateRange: MediaDateRange) async {
         showCompletionSheet = false
-        let requestedDays = preferences.daysToImport
+        guard let service = deviceVM.selectedService else {
+            photoListVM.errorMessage = "照片设备尚未就绪，请保持手机解锁并重新选择“照片传输 (PTP)”"
+            return
+        }
         await photoListVM.scanPhotos(
-            days: requestedDays,
+            dateRange: dateRange,
             directories: preferences.selectedCameraDirectories,
-            adbPath: deviceVM.adbPath,
-            serial: deviceVM.selectedDevice?.serial ?? "",
+            service: service,
             includeVideos: preferences.includeVideos
         )
         if !photoListVM.photos.isEmpty {
-            lastScannedDays = requestedDays
+            lastScannedRange = dateRange
         }
     }
 
     private func startImport() {
+        guard let service = deviceVM.selectedService else {
+            photoListVM.errorMessage = "手机连接已失效，请重新连接后再次扫描"
+            return
+        }
         let sessionDir = FileManager.createSessionTempDirectory()
         let selectedItems = photoListVM.selectedPhotos
         let shouldKeepTempFiles = preferences.keepTempFiles
@@ -463,8 +639,7 @@ struct RootView: View {
         Task {
             await importVM.startImport(
                 items: selectedItems,
-                adbPath: deviceVM.adbPath,
-                serial: deviceVM.selectedDevice?.serial ?? "",
+                service: service,
                 sessionDir: sessionDir
             )
             if !shouldKeepTempFiles {
@@ -482,16 +657,61 @@ struct RootView: View {
     }
 }
 
-// MARK: - 指南步骤
+// MARK: - 连接指南
 
-struct GuideStep: View {
-    let number: String; let text: String
+struct ConnectionGuideStep: View {
+    let number: String
+    let icon: String
+    let title: String
+    let detail: String
+
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text(number).font(.caption).fontWeight(.bold)
-                .foregroundStyle(.white).frame(width: 18, height: 18)
-                .background(.blue, in: Circle())
-            Text(text).font(.callout)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(number)
+                    .font(.caption2).fontWeight(.bold)
+                    .foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(.blue, in: Circle())
+                Spacer()
+                Image(systemName: icon).foregroundStyle(.blue)
+            }
+            Text(title).font(.callout).fontWeight(.semibold)
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(minWidth: 150, maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
+        .padding(12)
+        .background(.background.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+struct ConnectionGuideRow: View {
+    let number: String
+    let icon: String
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(number)
+                .font(.caption2).fontWeight(.bold)
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(.blue, in: Circle())
+            Image(systemName: icon)
+                .foregroundStyle(.blue)
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.callout).fontWeight(.semibold)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.background.opacity(0.65), in: RoundedRectangle(cornerRadius: 9))
     }
 }

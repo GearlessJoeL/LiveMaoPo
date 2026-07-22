@@ -4,7 +4,7 @@
 
 ## 功能
 
-- 📱 **USB 连接**：通过 ADB 连接 OPPO 手机，自动检测设备热插拔
+- 📱 **原生 USB 连接**：通过 macOS ImageCaptureCore/PTP 自动检测设备热插拔，不需要开发者模式
 - 🔍 **智能扫描**：按天数扫描手机照片目录（DCIM/Camera、Screenshots 等）
 - 🎬 **Live Photo 检测**：自动识别 OPPO 实况照片（内嵌 MP4 的 JPEG）
 - 🔄 **格式转换**：OPPO Live Photo → Apple Live Photo（JPEG + MOV 配对）
@@ -17,7 +17,7 @@
 ## 系统要求
 
 - macOS 14.0 (Sonoma) 或更高版本
-- OPPO 手机需开启「开发者选项」→「USB 调试」
+- OPPO 手机支持 USB「照片传输 (PTP)」模式
 
 ## 安装与运行
 
@@ -37,12 +37,13 @@ make debug
 
 ## 使用步骤
 
-1. USB 连接 OPPO 手机 → 开启「USB 调试」
-2. 手机上弹出的授权对话框选择「允许」
-3. 启动 App，等待设备自动识别（1 秒内）
-4. 选择扫描天数（1/3/7/14/30 天），点击「扫描媒体」
-5. 在缩略图列表中勾选要导入的照片或视频
-6. 点击「开始导入」
+1. USB 连接并解锁 OPPO 手机
+2. USB 用途选择「照片传输 (PTP)」或「传输照片」
+3. macOS 询问是否允许配件连接时选择「允许」
+4. 启动 App，等待设备自动识别和系统媒体目录准备完成
+5. 选择扫描天数（1/3/7/14/30 天），点击「扫描媒体」
+6. 在缩略图列表中勾选要导入的照片或视频
+7. 点击「开始导入」
 
 ## 技术原理
 
@@ -74,17 +75,18 @@ OPPO 实况照片是一个**单一 JPEG 文件**，文件结构：
 
 ### 传输与预览优化
 
-1. 扫描阶段只读取远端元数据，不下载图片内容
-2. JPEG 预览只读取 256 KiB 文件头，直接提取约 63 KiB 的 EXIF 内嵌缩略图
-3. 完整原图延迟到用户开始导入后传输；已有完整缓存时仍直接复用
-4. 导入只补拉选中且未缓存的原图，JPEG/HEIC 传输关闭无效的二次压缩
+1. 每次物理连接只建立一个长生命周期 PTP 会话，避免 PLG110 重开会话卡住
+2. 扫描阶段使用系统媒体目录元数据，不下载图片内容，并实时显示目录枚举进度
+3. 优先请求设备原生缩略图；JPEG 回退最多读取 512 KiB 文件头并提取 EXIF 预览
+4. 完整原图和视频延迟到用户开始导入后传输
 5. 缓存键绑定设备、路径、大小与修改时间，避免跨目录或跨设备串图
 6. 独立视频预览固定只读取开头 3 MiB 和末尾 1 MiB，以稀疏 MP4 解码首帧，不会在预览阶段传输完整视频
+7. 只有文件名/大小/日期仍无法判断的少量重复候选才下载并进行 MD5 校验
 
 ### 设备型号目录
 
 App 内置 Google Play Supported Devices 的 OPPO、OnePlus、realme 系设备快照，
-用于将 ADB 返回的型号代码或设备代号转换为市场名称。运行时完全离线，不会自动联网更新。
+用于将 USB/PTP 返回的型号代码或设备代号转换为市场名称。运行时完全离线，不会自动联网更新。
 
 需要手动更新时运行：
 
@@ -104,16 +106,14 @@ oppo_livephoto/
 │   ├── App/                    # 应用入口 + 主视图
 │   ├── Models/                 # 数据模型
 │   ├── Services/               # 核心服务
-│   │   ├── ADBService          # ADB 命令执行
-│   │   ├── PhotoDiscoveryService  # 手机照片扫描
-│   │   ├── PhotoTransferService   # 文件传输
+│   │   ├── PTPMediaService        # USB 设备发现、媒体扫描、预览与传输
 │   │   ├── LivePhotoDetector      # Live Photo 检测
 │   │   ├── LivePhotoConverter     # 格式转换
 │   │   └── PhotosLibraryImportService  # 相册导入 + 去重
 │   ├── Utilities/              # 工具类
 │   ├── ViewModels/             # MVVM 视图模型
 │   └── Views/                  # SwiftUI 视图
-├── Resources/                  # 内嵌 ADB 二进制 + AppIcon
+├── Resources/                  # AppIcon 与应用资源
 ├── scripts/                    # 手动更新设备型号目录
 ├── Makefile                    # 构建脚本
 └── Package.swift               # Swift Package 配置

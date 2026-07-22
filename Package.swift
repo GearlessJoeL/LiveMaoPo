@@ -15,10 +15,7 @@ let package = Package(
             name: "OPPO-LivePhoto-Importer",
             dependencies: ["SafetyCore"],
             path: "Sources",
-            exclude: ["SafetyCore"],
-            resources: [
-                .copy("../Resources/adb")
-            ]
+            exclude: ["SafetyCore"]
         ),
         .testTarget(
             name: "OPPOLivePhotoImporterTests",

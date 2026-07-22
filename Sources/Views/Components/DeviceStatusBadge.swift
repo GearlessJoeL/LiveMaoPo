@@ -17,7 +17,7 @@ struct DeviceStatusBadge: View {
 
             Spacer()
 
-            if deviceVM.adbStatus == .locating {
+            if deviceVM.connectionStatus == .searching && !deviceVM.hasAnyDevice {
                 ProgressView()
                     .scaleEffect(0.6)
                     .frame(width: 16, height: 16)
@@ -29,8 +29,8 @@ struct DeviceStatusBadge: View {
     }
 
     private var statusColor: Color {
-        switch deviceVM.adbStatus {
-        case .locating:
+        switch deviceVM.connectionStatus {
+        case .searching:
             return .orange
         case .ready:
             return .green

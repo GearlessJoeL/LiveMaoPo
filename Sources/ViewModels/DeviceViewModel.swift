@@ -1,112 +1,88 @@
 import Foundation
 import Observation
 
-// MARK: - 设备 ViewModel
-
 @Observable
 @MainActor
 final class DeviceViewModel {
-    var adbPath: String = ""
-    var adbStatus: ADBStatus = .locating
-    var devices: [DeviceInfo] = []
-    var selectedDevice: DeviceInfo?
-    var errorMessage: String?
-    var customADBPath: String = ""
-
-    private let adbService = ADBService.shared
-    private var pollingTask: Task<Void, Never>?
-
-    enum ADBStatus {
-        case locating
+    enum ConnectionStatus {
+        case searching
         case ready
         case error
     }
 
-    /// 是否有 OPPO 设备连接
+    var connectionStatus: ConnectionStatus = .searching
+    var devices: [DeviceInfo] = []
+    var selectedDevice: DeviceInfo?
+    var errorMessage: String?
+
+    @ObservationIgnored private let manager = PTPDeviceManager.shared
+
+    var selectedService: PTPMediaService? {
+        guard let selectedDevice else { return nil }
+        return manager.service(for: selectedDevice.id)
+    }
+
     var hasOPPODevice: Bool {
         devices.contains { $0.isOPPO && $0.status == .connected }
     }
 
-    /// 是否有任何已连接的设备
     var hasAnyDevice: Bool {
         devices.contains { $0.status == .connected }
     }
 
-    /// 刷新设备列表。后台轮询时不切换为 locating，避免已连接状态周期性闪烁。
-    func refreshDevices(showActivity: Bool = true) async {
-        if showActivity {
-            adbStatus = .locating
+    func startMonitoring() {
+        connectionStatus = .searching
+        manager.onDevicesChanged = { [weak self] devices in
+            self?.apply(devices: devices)
         }
-
-        do {
-            let requestedPath = customADBPath
-            let result = try await Task.detached { [adbService] in
-                let path = try adbService.locateADB(customPath: requestedPath)
-                try adbService.startServer(adbPath: path)
-                return (path, try adbService.listDevices(adbPath: path))
-            }.value
-            adbPath = result.0
-            devices = result.1
-
-            if devices.isEmpty {
-                errorMessage = "未检测到已连接的设备"
-                adbStatus = .error
-            } else {
-                errorMessage = nil
-                // 自动选择第一个 OPPO 或已连接设备
-                selectedDevice = devices.first { $0.isOPPO && $0.status == .connected }
-                    ?? devices.first { $0.status == .connected }
-
-                adbStatus = .ready
-            }
-        } catch let error as ADBError {
-            errorMessage = error.localizedDescription
-            adbStatus = .error
-        } catch {
-            errorMessage = error.localizedDescription
-            adbStatus = .error
-        }
+        manager.start()
     }
 
-    /// 手动选择设备
+    func stopMonitoring() {
+        manager.onDevicesChanged = nil
+    }
+
+    func refreshDevices() {
+        connectionStatus = .searching
+        apply(devices: manager.devices)
+    }
+
     func selectDevice(_ device: DeviceInfo) {
         selectedDevice = device
     }
 
-    /// 状态文本
     var statusText: String {
-        switch adbStatus {
-        case .locating:
-            return "正在查找 ADB..."
+        switch connectionStatus {
+        case .searching:
+            return devices.isEmpty ? "正在查找 USB 照片设备…" : connectedText
         case .ready:
-            if let device = selectedDevice {
-                return "已连接: \(device.displayName)"
-            }
-            return "设备就绪"
+            return connectedText
         case .error:
             return errorMessage ?? "连接错误"
         }
     }
 
-    // MARK: - 自动轮询
-
-    /// 开始自动轮询设备状态
-    func startPolling() {
-        pollingTask?.cancel()
-        pollingTask = Task {
-            while !Task.isCancelled {
-                // Silent polling keeps the current badge stable while the ADB query
-                // runs. Only the resulting connected/disconnected state is visible.
-                await refreshDevices(showActivity: false)
-                let interval: UInt64 = hasAnyDevice ? 10_000_000_000 : 1_000_000_000
-                try? await Task.sleep(nanoseconds: interval)
-            }
-        }
+    private var connectedText: String {
+        guard let device = selectedDevice else { return "未检测到照片设备" }
+        return "已连接: \(device.displayName)"
     }
 
-    /// 停止轮询
-    func stopPolling() {
-        pollingTask?.cancel()
-        pollingTask = nil
+    private func apply(devices newDevices: [DeviceInfo]) {
+        let previousID = selectedDevice?.id
+        devices = newDevices
+        if let previousID, let preserved = newDevices.first(where: { $0.id == previousID }) {
+            selectedDevice = preserved
+        } else {
+            selectedDevice = newDevices.first { $0.isOPPO && $0.status == .connected }
+                ?? newDevices.first { $0.status == .connected }
+        }
+
+        if newDevices.isEmpty {
+            errorMessage = manager.connectionIssue
+            connectionStatus = manager.connectionIssue == nil ? .searching : .error
+        } else {
+            errorMessage = nil
+            connectionStatus = .ready
+        }
     }
 }

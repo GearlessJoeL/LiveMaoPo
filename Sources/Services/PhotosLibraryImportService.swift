@@ -121,7 +121,7 @@ final class PhotosLibraryImportService: @unchecked Sendable {
             set cutoffDate to (current date) - ((item 1 of argv) as integer)
             set fieldSeparator to character id 31
             tell application "Photos"
-                set result to ""
+                set outputText to ""
                 try
                     set recent to every media item whose date >= cutoffDate
                     repeat with p in recent
@@ -136,20 +136,21 @@ final class PhotosLibraryImportService: @unchecked Sendable {
                                 (hours of d as text) & ":" & ¬
                                 (minutes of d as text) & ":" & ¬
                                 (seconds of d as text)
-                            set result to result & fname & fieldSeparator & fsize & fieldSeparator & dateStr & fieldSeparator & pid & linefeed
+                            set outputText to outputText & fname & fieldSeparator & fsize & fieldSeparator & dateStr & fieldSeparator & pid & linefeed
                         end try
                     end repeat
                 end try
-                return result
+                return outputText
             end tell
         end run
         """
 
         do {
+            let queryTimeout: TimeInterval = ageSeconds > 365 * 86_400 ? 600 : 120
             let result = try Process.execute(
                 executableURL: URL(fileURLWithPath: "/usr/bin/osascript"),
                 arguments: ["-e", script, "--", String(ageSeconds)],
-                timeout: 120
+                timeout: queryTimeout
             )
             guard result.exitCode == 0 else {
                 print("⚠️ 去重查询失败: \(result.stderr)")

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Pure device identity rules shared by ADB discovery and unit tests.
+/// Pure device identity rules shared by USB/PTP discovery and unit tests.
 public enum AndroidDeviceIdentity {
     private static let compatibleVendorTokens = ["oppo", "oplus", "oneplus", "realme"]
 

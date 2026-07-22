@@ -3,7 +3,7 @@ import Foundation
 import SafetyCore
 #endif
 
-/// ADB 设备信息
+/// ImageCaptureCore/PTP 设备信息
 struct DeviceInfo: Identifiable, Hashable, Sendable {
     var id: String { serial }
 
@@ -13,7 +13,7 @@ struct DeviceInfo: Identifiable, Hashable, Sendable {
     /// 设备型号（如 OPPO Find X7）
     let model: String?
 
-    /// Android 系统属性中的制造商与品牌
+    /// 由 USB 厂商信息和本地型号目录推断的制造商与品牌
     let manufacturer: String?
     let brand: String?
 
@@ -50,7 +50,7 @@ struct DeviceInfo: Identifiable, Hashable, Sendable {
         case .connected:
             return "已连接"
         case .unauthorized:
-            return "未授权 — 请在手机上确认 USB 调试授权"
+            return "访问受限 — 请解锁手机并允许配件连接"
         case .offline:
             return "离线"
         case .unknown:

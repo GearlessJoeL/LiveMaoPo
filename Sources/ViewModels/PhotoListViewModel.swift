@@ -57,7 +57,6 @@ final class PhotoListViewModel {
         photos.filter { $0.staticDuplicateInPhotosID != nil }.count
     }
 
-    private let discoveryService = PhotoDiscoveryService()
     private let importService = PhotosLibraryImportService()
 
     /// 选中的照片数量
@@ -94,10 +93,9 @@ final class PhotoListViewModel {
 
     /// 扫描照片并对比相册去重
     func scanPhotos(
-        days: Int,
+        dateRange: MediaDateRange,
         directories: [String],
-        adbPath: String,
-        serial: String,
+        service: PTPMediaService,
         includeVideos: Bool = true
     ) async {
         isScanning = true
@@ -107,15 +105,15 @@ final class PhotoListViewModel {
 
         do {
             // 1. 扫描手机
-            let items = try await discoveryService.scanPhotos(
-                days: days,
+            let items = try await service.scanMedia(
+                sinceDate: dateRange.cutoffDate,
                 directories: directories,
-                adbPath: adbPath,
-                serial: serial,
                 includeVideos: includeVideos
-            ) { found, _, status in
+            ) { found, isComplete in
                 self.scanProgress = (found: found, total: found)
-                self.scanStatusText = status
+                self.scanStatusText = isComplete
+                    ? "媒体目录已读取，正在筛选…"
+                    : "正在读取手机媒体目录…已发现 \(found) 项"
             }
             guard !items.isEmpty else {
                 await MainActor.run {
@@ -134,9 +132,9 @@ final class PhotoListViewModel {
                 self.scanProgress = (found: items.count, total: items.count)
             }
 
-            let sinceDate = Calendar.current.date(
-                byAdding: .day, value: -(days + 1), to: Date()
-            ) ?? Date().addingTimeInterval(-Double(days + 1) * 86400)
+            let sinceDate = dateRange.cutoffDate.map {
+                Calendar.current.date(byAdding: .day, value: -1, to: $0) ?? $0
+            } ?? Date(timeIntervalSince1970: 0)
 
             let existingPhotos = await importService.fetchExistingPhotos(sinceDate: sinceDate)
             var photoInfoByName: [String: [ExistingPhotoInfo]] = [:]
@@ -206,10 +204,18 @@ final class PhotoListViewModel {
                     self.scanStatusText = "正在校验重复 (\(md5Candidates.count) 项)..."
                 }
 
-                let candidatePaths = md5Candidates.map { $0.phonePath }
-                let phoneMD5s = await discoveryService.computePhoneMD5s(
-                    filePaths: candidatePaths, adbPath: adbPath, serial: serial
+                let candidatePaths = Set(md5Candidates.map { $0.phonePath })
+                let candidateItems = markedItems.filter { candidatePaths.contains($0.phonePath) }
+                let phoneHashDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("com.livephoto.oppo-importer")
+                    .appendingPathComponent("phone-md5-\(UUID().uuidString.prefix(8))")
+                try? FileManager.default.createDirectory(
+                    at: phoneHashDir, withIntermediateDirectories: true
                 )
+                let phoneMD5s = await service.computeMD5s(
+                    items: candidateItems, tempDir: phoneHashDir
+                )
+                try? FileManager.default.removeItem(at: phoneHashDir)
 
                 let md5TempDir = FileManager.default.temporaryDirectory
                     .appendingPathComponent("com.livephoto.oppo-importer")
@@ -241,7 +247,7 @@ final class PhotoListViewModel {
 
             // 5. 下载完整文件 + 生成缩略图 + Live Photo 检测
             try? FileManager.default.createDirectory(at: fileCacheDir, withIntermediateDirectories: true)
-            await loadFullFilesAndThumbnails(adbPath: adbPath, serial: serial)
+            await loadPreviews(service: service)
 
             // 6. Pass 2: 对 Live Photo 候选做 PHAsset 二次确认
             if !pass2Candidates.isEmpty {
@@ -328,7 +334,7 @@ final class PhotoListViewModel {
     // MARK: - 文件下载 + 缩略图生成（逐张流式更新 UI）
 
     /// 为待导入照片下载文件并生成缩略图（已导入和已排除的跳过，节省时间）
-    private func loadFullFilesAndThumbnails(adbPath: String, serial: String) async {
+    private func loadPreviews(service: PTPMediaService) async {
         // 只下载待导入照片的缩略图
         let pendingIndices = photos.indices.filter {
             !photos[$0].isAlreadyImported && !photos[$0].isExcluded
@@ -344,54 +350,40 @@ final class PhotoListViewModel {
         var failedCount = 0
         var firstFailure: String?
 
-        // Preview requests normally transfer only a 256 KiB header. Four bounded
-        // requests hide ADB startup latency without overwhelming an unstable device.
+        // Keep only four requests in flight. This pipelines ImageCaptureCore's
+        // serialized USB queue without flooding it with the entire photo library.
         for batchStart in stride(from: 0, to: total, by: 4) {
+            guard !Task.isCancelled else { break }
             let batchEnd = min(batchStart + 4, total)
-            let batchIndices = Array(pendingIndices[batchStart..<batchEnd])
-
-            await withTaskGroup(of: (Int, PhotoDiscoveryService.ThumbnailResult).self) { group in
-                for idx in batchIndices {
-                    let path = photos[idx].phonePath
-                    let expectedFileSize = photos[idx].fileSize
-                    let modificationDate = photos[idx].modificationDate
-                    let mediaKind = photos[idx].mediaKind
-                    let videoThumbnailURI = photos[idx].videoThumbnailURI
-                    let videoThumbnailPath = photos[idx].videoThumbnailPath
-                    group.addTask {
-                        let r = await PhotoDiscoveryService.downloadAndMakeThumbnail(
-                            phonePath: path, cacheDir: cacheDir,
-                            adbPath: adbPath, serial: serial,
-                            expectedFileSize: expectedFileSize,
-                            modificationDate: modificationDate,
-                            mediaKind: mediaKind,
-                            videoThumbnailURI: videoThumbnailURI,
-                            videoThumbnailPath: videoThumbnailPath
-                        )
-                        return (idx, r)
-                    }
+            let batch = Array(pendingIndices[batchStart..<batchEnd])
+            let tasks = batch.compactMap { idx -> Task<(Int, MediaPreviewResult), Never>? in
+                guard idx < photos.count else { return nil }
+                let item = photos[idx]
+                return Task { @MainActor in
+                    (idx, await service.preview(item: item, cacheDir: cacheDir))
                 }
-                for await (idx, result) in group {
-                    guard idx < self.photos.count else { continue }
-                    self.photos[idx].thumbnailData = result.pngData
-                    self.photos[idx].isLivePhoto = result.isLivePhoto
-                    self.photos[idx].localCacheURL = result.cachedFileURL
-                    if let message = result.errorMessage {
-                        failedCount += 1
-                        firstFailure = firstFailure ?? message
-                        self.photos[idx].detectionStatus = .failed(message)
-                    } else {
-                        self.photos[idx].detectionStatus = .detected
-                    }
-                    self.thumbLoadingDone += 1
+            }
+            for task in tasks {
+                let (idx, result) = await task.value
+                guard idx < photos.count else { continue }
+                photos[idx].thumbnailData = result.imageData
+                photos[idx].isLivePhoto = result.isLivePhoto
+                photos[idx].localCacheURL = result.cachedFileURL
+                if let message = result.errorMessage {
+                    failedCount += 1
+                    firstFailure = firstFailure ?? message
+                    photos[idx].detectionStatus = .failed(message)
+                } else {
+                    photos[idx].detectionStatus = .detected
                 }
+                thumbLoadingDone += 1
             }
         }
 
         isThumbLoading = false
         if failedCount > 0 {
             let detail = firstFailure ?? "未知错误"
-            errorMessage = "\(failedCount) 个媒体文件预览加载失败：\(detail)。请保持手机解锁并确认 USB 调试连接后重新扫描。"
+            errorMessage = "\(failedCount) 个媒体文件预览加载失败：\(detail)。请保持手机解锁并维持“照片传输 (PTP)”连接。"
         }
     }
 

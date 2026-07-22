@@ -3,11 +3,6 @@ import Foundation
 
 /// Deterministic boundary helpers for untrusted device paths.
 public enum SafePath {
-    /// Quotes one value for a POSIX-compatible remote shell.
-    public static func shellQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
-    }
-
     /// Creates a stable cache key that cannot collide solely because two paths share a basename.
     public static func cacheFileName(for devicePath: String, namespace: String = "") -> String {
         let digest = SHA256.hash(data: Data("\(namespace)\0\(devicePath)".utf8))
@@ -25,25 +20,5 @@ public enum SafePath {
             result = result.replacingOccurrences(of: "..", with: "_")
         }
         return result.isEmpty || result == "." ? "item" : result
-    }
-
-    /// Parses toybox/coreutils md5sum output while retaining whitespace in paths.
-    public static func parseMD5Output(_ output: String) -> [String: String] {
-        var result: [String: String] = [:]
-
-        for rawLine in output.split(whereSeparator: \Character.isNewline) {
-            let line = String(rawLine)
-            guard line.count >= 34 else { continue }
-
-            let hashEnd = line.index(line.startIndex, offsetBy: 32)
-            let hash = String(line[..<hashEnd]).lowercased()
-            guard hash.allSatisfy(\.isHexDigit) else { continue }
-
-            var path = String(line[hashEnd...]).trimmingCharacters(in: .whitespaces)
-            if path.first == "*" { path.removeFirst() }
-            guard !path.isEmpty else { continue }
-            result[path] = hash
-        }
-        return result
     }
 }

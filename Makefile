@@ -10,7 +10,7 @@ EXEC_DIR = $(APP_BUNDLE)/Contents/MacOS
 RES_DIR = $(APP_BUNDLE)/Contents/Resources
 FRAMEWORKS = -framework SwiftUI -framework AppKit -framework Photos \
              -framework AVFoundation -framework ImageIO -framework CoreGraphics \
-             -framework UniformTypeIdentifiers
+             -framework UniformTypeIdentifiers -framework ImageCaptureCore
 FLAGS = -sdk $(SDK) $(FRAMEWORKS) -O
 
 all: $(APP_BUNDLE)

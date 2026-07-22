@@ -5,7 +5,6 @@ struct SettingsView: View {
     @Environment(ImportPreferences.self) private var preferences
     @Environment(\.dismiss) private var dismiss
 
-    @State private var adbPathInput: String = ""
     @State private var tempDays: Double = 7
     @State private var cameraDirectoryInput: String = ""
 
@@ -45,19 +44,6 @@ struct SettingsView: View {
                     Label("导入设置", systemImage: "gearshape")
                 }
 
-                // ADB 设置
-                Section {
-                    TextField("自定义 ADB 路径（留空自动查找）", text: $adbPathInput)
-                        .font(.caption)
-                        .onChange(of: adbPathInput) { _, v in
-                            preferences.adbCustomPath = v
-                        }
-                    Text("ADB 查找顺序：自定义路径 → 应用内嵌 → Homebrew → 系统 PATH")
-                        .font(.caption).foregroundStyle(.secondary)
-                } header: {
-                    Label("ADB 工具", systemImage: "terminal")
-                }
-
                 // 目录设置
                 Section {
                     ForEach(preferences.selectedCameraDirectories, id: \.self) { dir in
@@ -89,6 +75,8 @@ struct SettingsView: View {
                     }
                 } header: {
                     Label("扫描目录", systemImage: "folder")
+                } footer: {
+                    Text("通过 macOS 原生照片传输协议读取；不需要开发者模式或 USB 调试。")
                 }
 
                 // 高级设置
@@ -101,7 +89,7 @@ struct SettingsView: View {
 
                 // 关于
                 Section {
-                    HStack { Text("版本"); Spacer(); Text("1.1.0").foregroundStyle(.secondary) }
+                    HStack { Text("版本"); Spacer(); Text("2.0.0").foregroundStyle(.secondary) }
                     HStack { Text("最低系统"); Spacer(); Text("macOS 14.0").foregroundStyle(.secondary) }
                 } header: {
                     Label("关于", systemImage: "info.circle")
@@ -111,7 +99,6 @@ struct SettingsView: View {
         }
         .frame(width: 480, height: 500)
         .onAppear {
-            adbPathInput = preferences.adbCustomPath
             tempDays = Double(preferences.daysToImport)
         }
     }
