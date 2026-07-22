@@ -5,6 +5,11 @@ DerivedData/
 # App bundles
 *.app/
 
+# Release archives
+dist/
+*.zip
+*.dSYM/
+
 # macOS
 .DS_Store
 .DS_Store?
@@ -24,6 +29,8 @@ xcuserdata/
 *.swp
 *.swo
 *~
+__pycache__/
+*.pyc
 
 # Plans directory (keep plans themselves but not tmp)
 plans/.DS_Store
