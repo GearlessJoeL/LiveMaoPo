@@ -32,5 +32,6 @@ xcuserdata/
 __pycache__/
 *.pyc
 
-# Plans directory (keep plans themselves but not tmp)
-plans/.DS_Store
+# Local design notes and implementation plans
+docs/
+plans/

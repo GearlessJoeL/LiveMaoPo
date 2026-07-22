@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="Resources/AppIcon-1024.png" width="128" height="128" alt="OPPO Live Photo Importer icon">
+  <img src="Resources/AppIcon-1024.png" width="128" height="128" alt="LiveMaoPo icon">
 </p>
 
-<h1 align="center">OPPO 实况照片导入助手</h1>
+<h1 align="center">LiveMaoPo</h1>
 
 <p align="center">
-  在 Mac 上原生导入 OPPO 手机中的照片、视频与实况照片。<br>
+  OPPO 实况照片导入工具：在 Mac 上原生导入照片、视频与实况照片。<br>
   无需 Android 开发者模式，无需 USB 调试，全程通过 macOS PTP 与系统照片图库完成。
 </p>
 
@@ -13,7 +13,7 @@
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-111111?logo=apple">
   <img alt="Swift 6" src="https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white">
   <img alt="License MIT" src="https://img.shields.io/badge/License-MIT-2ea44f">
-  <img alt="Release 2.1" src="https://img.shields.io/badge/Release-2.1-blue">
+  <img alt="Release 2.2" src="https://img.shields.io/badge/Release-2.2-blue">
 </p>
 
 > Native macOS importer for OPPO photos, videos, and Live Photos over USB PTP — no Android developer mode or USB debugging required.
@@ -46,7 +46,7 @@ OPPO 实况照片通常以“JPEG 静态图 + 内嵌视频”的单文件形式�
 
 ## 下载与安装
 
-在项目的 [Releases](https://github.com/MasonPanHB/oppo-livephoto-importer-macos/releases/latest) 页面下载最新的 `OPPO-LivePhoto-Importer-macOS-v2.1.zip`，解压后将 App 移到“应用程序”目录。
+在项目的 [Releases](https://github.com/MasonPanHB/LiveMaoPo/releases/latest) 页面下载最新的 `LiveMaoPo-macOS-v2.2.zip`，解压后将 App 移到“应用程序”目录。
 
 当前公开构建使用 ad-hoc 签名，尚未经过 Apple Developer ID 公证。首次打开时如被 Gatekeeper 阻止：
 
@@ -89,11 +89,11 @@ PTP 不提供按拍摄日期查询的接口。即使选择“最近 7 天”，m
 需要 Xcode Command Line Tools 和 Swift 6：
 
 ```bash
-git clone https://github.com/MasonPanHB/oppo-livephoto-importer-macos.git
-cd oppo-livephoto-importer-macos
+git clone https://github.com/MasonPanHB/LiveMaoPo.git
+cd LiveMaoPo
 swift test
 make
-open "OPPO实况照片导入助手.app"
+open "LiveMaoPo.app"
 ```
 
 调试构建：
@@ -102,7 +102,7 @@ open "OPPO实况照片导入助手.app"
 make debug
 ```
 
-正式构建会生成并 ad-hoc 签名 `OPPO实况照片导入助手.app`。
+正式构建会生成并 ad-hoc 签名 `LiveMaoPo.app`。
 
 ## 实现原理
 

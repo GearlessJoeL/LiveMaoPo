@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "OPPO-LivePhoto-Importer",
+    name: "LiveMaoPo",
     platforms: [
         .macOS(.v14)
     ],
@@ -12,15 +12,15 @@ let package = Package(
             path: "Sources/SafetyCore"
         ),
         .executableTarget(
-            name: "OPPO-LivePhoto-Importer",
+            name: "LiveMaoPo",
             dependencies: ["SafetyCore"],
             path: "Sources",
             exclude: ["SafetyCore"]
         ),
         .testTarget(
-            name: "OPPOLivePhotoImporterTests",
+            name: "LiveMaoPoTests",
             dependencies: ["SafetyCore"],
-            path: "Tests/OPPOLivePhotoImporterTests"
+            path: "Tests/LiveMaoPoTests"
         )
     ]
 )

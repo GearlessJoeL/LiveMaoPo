@@ -5,23 +5,23 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>zh-Hans</string>
     <key>CFBundleDisplayName</key>
-    <string>OPPO 实况照片导入助手</string>
+    <string>LiveMaoPo</string>
     <key>CFBundleExecutable</key>
-    <string>OPPO-LivePhoto-Importer</string>
+    <string>LiveMaoPo</string>
     <key>CFBundleIdentifier</key>
     <string>com.livephoto.oppo-importer</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>OPPO实况照片导入助手</string>
+    <string>LiveMaoPo</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.1</string>
+    <string>2.2</string>
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>7</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

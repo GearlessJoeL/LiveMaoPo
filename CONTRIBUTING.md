@@ -1,6 +1,6 @@
 # Contributing
 
-感谢你帮助改进 OPPO 实况照片导入助手。
+感谢你帮助改进 LiveMaoPo。
 
 ## 开始之前
 

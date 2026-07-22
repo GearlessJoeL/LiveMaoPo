@@ -1,5 +1,5 @@
-APP_NAME = OPPO实况照片导入助手
-EXEC_NAME = OPPO-LivePhoto-Importer
+APP_NAME = LiveMaoPo
+EXEC_NAME = LiveMaoPo
 BUNDLE_ID = com.livephoto.oppo-importer
 SWIFTC = swiftc
 SDK = $(shell xcrun --show-sdk-path --sdk macosx)
