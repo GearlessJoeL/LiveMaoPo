@@ -458,7 +458,17 @@ struct RootView: View {
             Spacer()
             ProgressView().scaleEffect(1.2)
             Text(photoListVM.scanStatusText).font(.headline).foregroundStyle(.secondary)
-            if let p = photoListVM.scanProgress { Text("\(p.found) 项").font(.caption).foregroundStyle(.tertiary) }
+            Text(photoListVM.scanDetailText)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+                .frame(maxWidth: 620)
+            Text("首次连接需要由 macOS 读取手机的完整 PTP 目录；时间范围会在目录就绪后筛选。")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 620)
             Spacer()
         }
     }

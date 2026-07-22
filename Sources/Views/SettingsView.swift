@@ -89,7 +89,14 @@ struct SettingsView: View {
 
                 // 关于
                 Section {
-                    HStack { Text("版本"); Spacer(); Text("2.0.0").foregroundStyle(.secondary) }
+                    HStack {
+                        Text("版本")
+                        Spacer()
+                        Text(Bundle.main.object(
+                            forInfoDictionaryKey: "CFBundleShortVersionString"
+                        ) as? String ?? "—")
+                        .foregroundStyle(.secondary)
+                    }
                     HStack { Text("最低系统"); Spacer(); Text("macOS 14.0").foregroundStyle(.secondary) }
                 } header: {
                     Label("关于", systemImage: "info.circle")

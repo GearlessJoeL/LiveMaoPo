@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import Photos
+#if canImport(SafetyCore)
+import SafetyCore
+#endif
 
 // MARK: - 照片列表 ViewModel
 
@@ -11,6 +14,7 @@ final class PhotoListViewModel {
     var isScanning: Bool = false
     var scanProgress: (found: Int, total: Int)?
     var scanStatusText: String = ""
+    var scanDetailText: String = ""
     var errorMessage: String?
 
     /// 缩略图加载进度
@@ -102,6 +106,7 @@ final class PhotoListViewModel {
         errorMessage = nil
         photos = []
         scanStatusText = "正在扫描手机..."
+        scanDetailText = "正在向手机请求媒体目录"
 
         do {
             // 1. 扫描手机
@@ -109,16 +114,22 @@ final class PhotoListViewModel {
                 sinceDate: dateRange.cutoffDate,
                 directories: directories,
                 includeVideos: includeVideos
-            ) { found, isComplete in
+            ) { found, isComplete, elapsed in
+                let presentation = ScanProgressPresentation.catalog(
+                    discoveredCount: found,
+                    elapsedSeconds: elapsed,
+                    rangeTitle: dateRange.displayTitle,
+                    isComplete: isComplete
+                )
                 self.scanProgress = (found: found, total: found)
-                self.scanStatusText = isComplete
-                    ? "媒体目录已读取，正在筛选…"
-                    : "正在读取手机媒体目录…已发现 \(found) 项"
+                self.scanStatusText = presentation.primary
+                self.scanDetailText = presentation.secondary
             }
             guard !items.isEmpty else {
                 await MainActor.run {
                     self.isScanning = false
                     self.scanStatusText = "未找到媒体文件"
+                    self.scanDetailText = "已完成目录读取和日期筛选"
                 }
                 return
             }
@@ -129,6 +140,7 @@ final class PhotoListViewModel {
             // 3. Pass 1: 多因素投票去重
             await MainActor.run {
                 self.scanStatusText = "正在对比相册..."
+                self.scanDetailText = "已筛选出 \(items.count) 项，正在检查重复内容"
                 self.scanProgress = (found: items.count, total: items.count)
             }
 
@@ -243,6 +255,7 @@ final class PhotoListViewModel {
                 self.isScanning = false
                 self.scanProgress = (found: markedItems.count, total: markedItems.count)
                 self.scanStatusText = "共 \(markedItems.count) 项 (新增 \(self.newPhotoCount) 项, 已导入 \(importedCount) 项)"
+                self.scanDetailText = "目录读取、日期筛选和相册对比已完成"
             }
 
             // 5. 下载完整文件 + 生成缩略图 + Live Photo 检测
@@ -282,6 +295,7 @@ final class PhotoListViewModel {
             await MainActor.run {
                 self.errorMessage = error.localizedDescription
                 self.isScanning = false
+                self.scanDetailText = "扫描已中断"
             }
         }
     }
